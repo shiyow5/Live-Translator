@@ -1,0 +1,209 @@
+import './style.css';
+import { renderHighlighted } from './highlight';
+import { countWords, extractKeywords } from './keywords';
+import { createTranslateQueue, type QueueResult } from './queue';
+import { createAutoScroller } from './scroll';
+import { isValidEmail, isValidModel, loadSettings, saveSettings, type Settings } from './settings';
+import { createRecognizer, getRecognitionCtor } from './speech';
+import { pickEngine } from './translate/pick';
+import { QuotaError, type TranslatorEngine } from './translate/types';
+
+const byId = <T extends HTMLElement>(id: string) => document.getElementById(id) as T;
+const enPane = byId<HTMLDivElement>('en');
+const jaPane = byId<HTMLDivElement>('ja');
+const toggleBtn = byId<HTMLButtonElement>('toggle');
+const engineBadge = byId<HTMLSpanElement>('engine-badge');
+const kwBadge = byId<HTMLSpanElement>('kw-badge');
+const message = byId<HTMLParagraphElement>('message');
+const dialog = byId<HTMLDialogElement>('settings');
+
+let settings: Settings = loadSettings();
+let engine: TranslatorEngine | null = null;
+let queue: ReturnType<typeof createTranslateQueue> | null = null;
+let recognizer: ReturnType<typeof createRecognizer> | null = null;
+let running = false;
+let counts: ReadonlyMap<string, number> = new Map();
+let nextId = 1;
+const enParagraphs = new Map<number, { el: HTMLParagraphElement; text: string }>();
+
+const interim = document.createElement('p');
+interim.className = 'interim';
+enPane.append(interim);
+
+function scrollerFor(pane: HTMLElement) {
+  const jump = document.querySelector<HTMLButtonElement>(`.jump[data-for="${pane.id}"]`)!;
+  const s = createAutoScroller(pane, (following) => (jump.hidden = following));
+  jump.addEventListener('click', () => s.jump());
+  return s;
+}
+const enScroll = scrollerFor(enPane);
+const jaScroll = scrollerFor(jaPane);
+
+function showMessage(text: string, kind: 'info' | 'error' = 'info') {
+  message.textContent = text;
+  message.dataset.kind = kind;
+  message.hidden = !text;
+}
+
+function showEngine(e: TranslatorEngine | null) {
+  engineBadge.textContent = `翻訳: ${e ? e.name : '未開始'}`;
+  engineBadge.dataset.kind = e?.kind ?? '';
+  kwBadge.textContent = `キーワード: ${!e ? '—' : e.kind === 'gemini' ? 'Gemini が文脈から選ぶ' : '規則で抽出'}`;
+}
+
+const label = (ids: number[]) => (ids.length > 1 ? `${ids[0]}–${ids[ids.length - 1]}` : String(ids[0]));
+
+function onFinal(text: string) {
+  const id = nextId++;
+  counts = countWords(text, counts);
+  const el = document.createElement('p');
+  el.dataset.label = String(id);
+  renderHighlighted(el, text, extractKeywords(text, counts), new Map());
+  enPane.insertBefore(el, interim);
+  enParagraphs.set(id, { el, text });
+  interim.textContent = '';
+  queue?.push({ id, text });
+  enScroll.update();
+}
+
+function onInterim(text: string) {
+  interim.textContent = text;
+  enScroll.update();
+}
+
+function onResult({ ids, result }: QueueResult) {
+  const kws = result.keywords ?? [];
+  const el = document.createElement('p');
+  el.dataset.label = label(ids);
+  renderHighlighted(el, result.ja, kws.map((k) => k.ja), new Map(kws.map((k) => [k.ja.toLowerCase(), k.en])));
+  jaPane.append(el);
+  if (kws.length > 0) {
+    // Gemini が選んだ語で英語側の強調を置き換え、訳語を添える
+    const gloss = new Map(kws.map((k) => [k.en.toLowerCase(), k.ja]));
+    for (const id of ids) {
+      const p = enParagraphs.get(id);
+      if (p) renderHighlighted(p.el, p.text, kws.map((k) => k.en), gloss);
+    }
+  }
+  if (message.dataset.kind === 'error' || message.textContent?.startsWith('Gemini')) showMessage('');
+  jaScroll.update();
+}
+
+function onError(e: unknown) {
+  if (e instanceof QuotaError) {
+    showMessage(e.retryable ? e.message : `${e.message}。設定で Gemini モードに切り替えるか、メールアドレスを登録してください`, 'error');
+  } else {
+    showMessage(`翻訳エラー: ${e instanceof Error ? e.message : String(e)}`, 'error');
+  }
+}
+
+async function prepareEngine() {
+  showMessage('翻訳の準備中…(初回は翻訳モデルのダウンロードに時間がかかることがあります)');
+  engine = await pickEngine(settings);
+  queue = createTranslateQueue({
+    getEngine: () => engine,
+    onResult,
+    onError,
+    minIntervalMs: engine.kind === 'gemini' ? 4000 : 0,
+  });
+  showEngine(engine);
+  showMessage(settings.mode === 'gemini' && !settings.apiKey ? 'APIキーが未設定のため、無料の翻訳を使っています' : '');
+}
+
+function setRunning(r: boolean) {
+  running = r;
+  toggleBtn.textContent = r ? '■ 停止' : '● 開始';
+  toggleBtn.dataset.running = String(r);
+}
+
+async function start() {
+  try {
+    recognizer ??= createRecognizer({
+      onFinal,
+      onInterim,
+      onError: (msg) => {
+        setRunning(false);
+        showMessage(msg, 'error');
+      },
+    });
+    toggleBtn.disabled = true;
+    await prepareEngine();
+    recognizer.start();
+    setRunning(true);
+  } catch (e) {
+    showMessage(e instanceof Error ? e.message : String(e), 'error');
+  } finally {
+    toggleBtn.disabled = false;
+  }
+}
+
+function stop() {
+  recognizer?.stop();
+  interim.textContent = '';
+  setRunning(false);
+}
+
+toggleBtn.addEventListener('click', () => (running ? stop() : void start()));
+
+// スマホでは title が出ないので、タップで訳語を表示する
+for (const pane of [enPane, jaPane]) {
+  pane.addEventListener('click', (e) => {
+    const mark = (e.target as HTMLElement).closest('mark');
+    if (mark?.dataset.gloss) mark.classList.toggle('open');
+  });
+}
+
+// 設定画面
+const field = <T extends HTMLElement>(id: string) => byId<T>(id);
+const apiKeyInput = field<HTMLInputElement>('api-key');
+const rememberInput = field<HTMLInputElement>('remember');
+const modelInput = field<HTMLInputElement>('model');
+const emailInput = field<HTMLInputElement>('email');
+const settingsError = field<HTMLParagraphElement>('settings-error');
+const modeInputs = () => [...document.querySelectorAll<HTMLInputElement>('input[name="mode"]')];
+const syncGeminiFields = () => (field('gemini-fields').hidden = !modeInputs().some((i) => i.checked && i.value === 'gemini'));
+
+byId('settings-btn').addEventListener('click', () => {
+  for (const i of modeInputs()) i.checked = i.value === settings.mode;
+  apiKeyInput.value = settings.apiKey;
+  rememberInput.checked = settings.rememberKey;
+  modelInput.value = settings.model;
+  emailInput.value = settings.email;
+  settingsError.hidden = true;
+  syncGeminiFields();
+  dialog.showModal();
+});
+for (const i of modeInputs()) i.addEventListener('change', syncGeminiFields);
+byId('settings-cancel').addEventListener('click', () => dialog.close());
+byId('settings-save').addEventListener('click', async () => {
+  const next: Settings = {
+    mode: modeInputs().find((i) => i.checked)?.value === 'gemini' ? 'gemini' : 'free',
+    apiKey: apiKeyInput.value.trim(),
+    rememberKey: rememberInput.checked,
+    model: modelInput.value.trim(),
+    email: emailInput.value.trim(),
+  };
+  const problem = !isValidModel(next.model)
+    ? 'モデル名は英小文字・数字・「.」「-」だけで入力してください'
+    : !isValidEmail(next.email) ? 'メールアドレスの形式が正しくありません' : '';
+  if (problem) {
+    settingsError.textContent = problem;
+    settingsError.hidden = false;
+    return;
+  }
+  settings = next;
+  saveSettings(settings);
+  dialog.close();
+  if (running) {
+    try {
+      await prepareEngine();
+    } catch (e) {
+      showMessage(e instanceof Error ? e.message : String(e), 'error');
+    }
+  }
+});
+
+if (!getRecognitionCtor()) {
+  showMessage('このブラウザは音声認識に対応していません。Chrome、Edge、Safari を使ってください', 'error');
+  toggleBtn.disabled = true;
+}

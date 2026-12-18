@@ -1,0 +1,9 @@
+node_modules/
+dist/
+coverage/
+.env
+.env.*
+test-results/
+playwright-report/
+.code-proof/
+.claude/
