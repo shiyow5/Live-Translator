@@ -1,5 +1,13 @@
 export type Mode = 'free' | 'gemini';
-export type Settings = { mode: Mode; model: string; apiKey: string; rememberKey: boolean; email: string };
+export type Settings = {
+  mode: Mode;
+  model: string;
+  apiKey: string;
+  rememberKey: boolean;
+  email: string;
+  /** 文字起こしの方式。live は Gemini モードでキーがあるときだけ効く */
+  asr: 'browser' | 'live';
+};
 
 export const DEFAULT_SETTINGS: Readonly<Settings> = Object.freeze({
   mode: 'free',
@@ -7,6 +15,7 @@ export const DEFAULT_SETTINGS: Readonly<Settings> = Object.freeze({
   apiKey: '',
   rememberKey: false,
   email: '',
+  asr: 'browser',
 });
 
 const SETTINGS_KEY = 'rt.settings';
@@ -31,6 +40,7 @@ export function loadSettings(): Settings {
     apiKey: localStorage.getItem(API_KEY) ?? sessionStorage.getItem(API_KEY) ?? '',
     rememberKey: raw.rememberKey === true,
     email: isValidEmail(str(raw.email)) ? str(raw.email) : '',
+    asr: raw.asr === 'live' ? 'live' : 'browser',
   };
 }
 

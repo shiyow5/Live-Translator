@@ -26,6 +26,13 @@ describe('settings', () => {
     localStorage.setItem('rt.settings', JSON.stringify({ mode: 'evil', model: '../x' }));
     expect(loadSettings()).toEqual(DEFAULT_SETTINGS);
   });
+  it('文字起こしの方式を保存して読み戻す。知らない値は browser に戻す', () => {
+    expect(DEFAULT_SETTINGS.asr).toBe('browser');
+    saveSettings({ ...DEFAULT_SETTINGS, asr: 'live' });
+    expect(loadSettings().asr).toBe('live');
+    localStorage.setItem('rt.settings', JSON.stringify({ asr: 'cloud' }));
+    expect(loadSettings().asr).toBe('browser');
+  });
   it('モデル名は英数字と . - だけ許す', () => {
     expect(isValidModel('gemini-3.1-flash-lite')).toBe(true);
     expect(isValidModel('../../v1/files')).toBe(false);

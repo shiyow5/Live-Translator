@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest';
-import { countWords, extractKeywords } from '../src/keywords';
+import { countWords, extractKeywords, topTerms } from '../src/keywords';
 
 describe('countWords', () => {
   it('stop word を除いて小文字で数え、元の Map を変えない', () => {
@@ -8,6 +8,14 @@ describe('countWords', () => {
     expect(after.get('entropy')).toBe(3);
     expect(after.has('the')).toBe(false);
     expect(before.get('entropy')).toBe(1);
+  });
+});
+
+describe('topTerms', () => {
+  it('講義中に 3 回以上出た語と用語を多い順に n 個返す', () => {
+    const c = new Map([['heat', 2], ['neural network', 3], ['entropy', 5]]);
+    expect(topTerms(c, 10)).toEqual(['entropy', 'neural network']);
+    expect(topTerms(c, 1)).toEqual(['entropy']);
   });
 });
 

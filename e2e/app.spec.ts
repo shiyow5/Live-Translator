@@ -1,10 +1,10 @@
 import { test, expect, type Page } from '@playwright/test';
 
 // 音声認識と Chrome 内蔵翻訳を差し替え、テストから文を流し込めるようにする
-async function stubBrowserApis(page: Page, { chrome = true } = {}) {
-  await page.addInitScript((chromeOk) => {
+async function stubBrowserApis(page: Page, { chrome = true, speech = true } = {}) {
+  await page.addInitScript(([chromeOk, speechOk]) => {
     class FakeRec {
-      lang = ''; continuous = false; interimResults = false;
+      lang = ''; continuous = false; interimResults = false; phrases: unknown[] = [];
       onresult: any = null; onerror: any = null; onend: any = null;
       constructor() { (window as any).__rec = this; }
       start() {}
@@ -14,7 +14,9 @@ async function stubBrowserApis(page: Page, { chrome = true } = {}) {
         this.onresult?.({ resultIndex: 0, results: [r] });
       }
     }
-    (window as any).SpeechRecognition = FakeRec;
+    (window as any).SpeechRecognition = speechOk ? FakeRec : undefined;
+    if (!speechOk) Object.defineProperty(window, 'webkitSpeechRecognition', { value: undefined, configurable: true });
+    (window as any).SpeechRecognitionPhrase = class { constructor(public phrase: string, public boost: number) {} };
     if (!chromeOk) {
       // テスト用 Chromium にある本物の Translator を隠す
       Object.defineProperty(window, 'Translator', { value: undefined, configurable: true });
@@ -24,7 +26,7 @@ async function stubBrowserApis(page: Page, { chrome = true } = {}) {
         create: async () => ({ translate: async (t: string) => '訳:' + t }),
       };
     }
-  }, chrome);
+  }, [chrome, speech] as const);
 }
 const say = (page: Page, text: string, final = true) =>
   page.evaluate(([t, f]) => (window as any).__rec.emit(t, f), [text, final] as const);
@@ -35,8 +37,8 @@ test('Chrome 内蔵翻訳で文字起こし・翻訳・強調・使用中の翻�
   await stubBrowserApis(page);
   await page.goto('/');
   await page.getByRole('button', { name: '● 開始' }).click();
-  await expect(page.locator('#engine-badge')).toHaveText('翻訳: Chrome内蔵翻訳(端末内・無料)');
-  await expect(page.locator('#kw-badge')).toContainText('規則');
+  await expect(page.locator('#engine-badge')).toHaveText('翻訳: Chrome内蔵');
+  await expect(page.locator('#kw-badge')).toHaveText('重要語: 簡易');
 
   await say(page, 'the lecture is about', false);
   await expect(page.locator('#en .interim')).toHaveText('the lecture is about');
@@ -53,12 +55,12 @@ test('Chrome 内蔵翻訳が無ければ MyMemory を使い、その名前を表
     r.fulfill({ json: { responseStatus: 200, responseData: { translatedText: 'こんにちは' } } }));
   await page.goto('/');
   await page.getByRole('button', { name: '● 開始' }).click();
-  await expect(page.locator('#engine-badge')).toContainText('MyMemory');
+  await expect(page.locator('#engine-badge')).toHaveText('翻訳: MyMemory');
   await say(page, 'hello everyone');
   await expect(page.locator('#ja p').first()).toHaveText('こんにちは');
 });
 
-test('Gemini モードではキーをヘッダで送り、訳と両側のキーワードを強調する', async ({ page }) => {
+test('Gemini モードではキーをヘッダで送り、訳と両側のキーワードを強調する', async ({ page, isMobile }) => {
   await stubBrowserApis(page);
   let headerKey = '';
   let url = '';
@@ -71,11 +73,19 @@ test('Gemini モードではキーをヘッダで送り、訳と両側のキー�
   });
   await page.goto('/');
   await page.getByRole('button', { name: /設定/ }).click();
-  await page.getByRole('radio', { name: /Gemini/ }).check();
+  await page.getByRole('group', { name: '翻訳' }).getByRole('radio', { name: /Gemini/ }).check();
   await page.getByLabel('Gemini APIキー').fill('TEST-KEY');
   await page.getByRole('button', { name: '保存' }).click();
   await page.getByRole('button', { name: '● 開始' }).click();
-  await expect(page.locator('#engine-badge')).toContainText('Gemini');
+  await expect(page.locator('#engine-badge')).toHaveText('翻訳: Gemini');
+  await expect(page.locator('#engine-badge')).toHaveAttribute('title', 'Gemini(gemini-3.1-flash-lite)');
+  if (isMobile) {
+    // スマホでは短い表記で、2 つのバッジが 1 行に並ぶ
+    const a = (await page.locator('#engine-badge').boundingBox())!;
+    const b = (await page.locator('#kw-badge').boundingBox())!;
+    expect(Math.abs(a.y - b.y)).toBeLessThan(2);
+    expect(a.height).toBeLessThan(40);
+  }
   await say(page, 'entropy always increases');
   await expect(page.locator('#ja mark')).toHaveText('エントロピー');
   await expect(page.locator('#en mark')).toHaveText('entropy');
@@ -112,6 +122,7 @@ test('新規で画面が空になり、履歴から開く・名前変更・保�
   await expect(page.locator('#ja p')).toHaveCount(1);
 
   await page.getByRole('button', { name: /新規/ }).click();
+  await expect(page.locator('#message')).toHaveText('前の講義を履歴に保存しました');
   await expect(page.locator('#en p:not(.interim)')).toHaveCount(0);
   await expect(page.locator('#ja p')).toHaveCount(0);
   // 録音は続いていて、新しい文は新しいセッションに入る
@@ -141,6 +152,71 @@ test('新規で画面が空になり、履歴から開く・名前変更・保�
   await page.locator('#history-list li', { hasText: '熱力学 第1回' }).getByRole('button', { name: '削除' }).click();
   await expect(page.locator('#history-list li')).toHaveCount(1);
   await expect(page.locator('#en p:not(.interim)')).toHaveCount(0);
+});
+
+// Gemini の設定を保存する
+async function useGemini(page: Page, asr: 'browser' | 'live') {
+  await page.getByRole('button', { name: /設定/ }).click();
+  await page.getByRole('group', { name: '翻訳' }).getByRole('radio', { name: /Gemini/ }).check();
+  await page.getByLabel('Gemini APIキー').fill('TEST-KEY');
+  await page.getByRole('group', { name: '英語の聞き取り' }).getByRole('radio', { name: asr === 'live' ? /^Gemini/ : /^ブラウザ/ }).check();
+  await page.getByRole('button', { name: '保存' }).click();
+}
+
+// 一時トークン・Live API・翻訳の偽物を用意し、送られたものを記録する
+async function fakeGemini(page: Page) {
+  const seen = { tokenKey: '', wsUrl: '', setup: null as any, audioChunks: 0 };
+  await page.route('https://generativelanguage.googleapis.com/v1beta/auth_tokens', (r) => {
+    seen.tokenKey = r.request().headers()['x-goog-api-key'];
+    return r.fulfill({ json: { name: 'auth_tokens/tok1' } });
+  });
+  await page.route('https://generativelanguage.googleapis.com/v1beta/models/**', (r) => {
+    const text = '訳:エントロピー\n===KEYWORDS===\n';
+    return r.fulfill({ status: 200, contentType: 'text/event-stream', body: `data: ${JSON.stringify({ candidates: [{ content: { parts: [{ text }] } }] })}\n\n` });
+  });
+  await page.routeWebSocket(/generativelanguage\.googleapis\.com\/ws\//, (ws) => {
+    seen.wsUrl = ws.url();
+    ws.onMessage((m) => {
+      const d = JSON.parse(String(m));
+      if (d.setup) {
+        seen.setup = d.setup;
+        ws.send(JSON.stringify({ setupComplete: {} }));
+      } else if (d.realtimeInput?.audio) {
+        seen.audioChunks += 1;
+        if (seen.audioChunks === 3) ws.send(JSON.stringify({ serverContent: { inputTranscription: { text: 'entropy always increases' } } }));
+      }
+    });
+  });
+  return seen;
+}
+
+test('Live API を選ぶとマイクの音を一時トークンで送り、文字起こしを訳す', async ({ page }) => {
+  await stubBrowserApis(page);
+  const seen = await fakeGemini(page);
+  await page.goto('/');
+  await useGemini(page, 'live');
+  await expect(page.locator('#asr-badge')).toHaveText('聞き取り: Gemini');
+  await page.getByRole('button', { name: '● 開始' }).click();
+  await expect(page.locator('#en p:not(.interim)')).toHaveText(['entropy always increases']);
+  await expect(page.locator('#ja p')).toHaveText(['訳:エントロピー']);
+  expect(seen.tokenKey).toBe('TEST-KEY');
+  expect(seen.wsUrl).toContain('access_token=auth_tokens%2Ftok1');
+  expect(seen.wsUrl).not.toContain('TEST-KEY');
+  expect(seen.setup.inputAudioTranscription).toEqual({ languageCodes: [] });
+  await page.getByRole('button', { name: '■ 停止' }).click();
+});
+
+test('音声認識の無いブラウザでは、キーがあれば自動で Live API を使い、無ければ案内を出す', async ({ page }) => {
+  await stubBrowserApis(page, { speech: false });
+  await fakeGemini(page);
+  await page.goto('/');
+  await expect(page.getByRole('button', { name: '● 開始' })).toBeDisabled();
+  await expect(page.locator('#message')).toContainText('APIキー');
+  await useGemini(page, 'browser');
+  await expect(page.getByRole('button', { name: '● 開始' })).toBeEnabled();
+  await expect(page.locator('#asr-badge')).toHaveText('聞き取り: Gemini');
+  await page.getByRole('button', { name: '● 開始' }).click();
+  await expect(page.locator('#en p:not(.interim)')).toHaveText(['entropy always increases']);
 });
 
 test('スマホは上下、PC は左右に並ぶ', async ({ page, isMobile }) => {

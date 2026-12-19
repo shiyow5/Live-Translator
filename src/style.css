@@ -2,7 +2,7 @@
   color-scheme: light dark;
   --bg: #fafafa;
   --fg: #1b1b1f;
-  --muted: #80848c;
+  --muted: #5f6368;
   --line: #8884;
   --mark: #fff1a6;
   --mark-line: #d99a00;
@@ -19,9 +19,10 @@ body { display: flex; flex-direction: column; height: 100dvh; }
 
 .bar { display: flex; align-items: center; gap: 0.5rem; padding: 0.5rem 0.75rem; border-bottom: 1px solid var(--line); flex-wrap: wrap; }
 .status { flex: 1; display: flex; gap: 0.4rem; flex-wrap: wrap; min-width: 0; }
-/* スマホではボタンを 1 段目、バッジを 2 段目に並べる */
+/* スマホではボタンを 1 段目、バッジを 2 段目に 1 行で並べ、短い表記にする */
 @media (max-width: 767px) {
-  .status { order: 1; flex-basis: 100%; }
+  .status { order: 1; flex-basis: 100%; flex-wrap: nowrap; }
+  .badge { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; min-width: 0; }
   #settings-btn { margin-left: auto; }
 }
 .badge { font-size: 0.8rem; padding: 0.15rem 0.6rem; border-radius: 999px; background: #8882; }
@@ -39,30 +40,40 @@ button:focus-visible, input:focus-visible { outline: 2px solid var(--accent); ou
 .message[data-kind='error'] { background: #dc262633; }
 
 /* スマホは上に英語・下に日本語、PC は左右 */
-.panes { flex: 1; display: grid; grid-template-rows: 1fr 1fr; min-height: 0; }
+/* スマホでは読みたい訳の欄を広めにする */
+.panes { flex: 1; display: grid; grid-template-rows: 2fr 3fr; min-height: 0; }
 @media (min-width: 768px) {
   .panes { grid-template-rows: none; grid-template-columns: 1fr 1fr; }
   .pane + .pane { border-left: 1px solid var(--line); }
 }
 .pane { position: relative; display: flex; flex-direction: column; min-height: 0; border-top: 1px solid var(--line); }
-.pane h2 { margin: 0; padding: 0.3rem 0.75rem; font-size: 0.72rem; color: var(--muted); letter-spacing: 0.08em; }
+.pane h2 { margin: 0; padding: 0.3rem 0.75rem; font-size: 0.75rem; color: var(--muted); }
 .scroll { flex: 1; overflow-y: auto; padding: 0 0.75rem 3rem; line-height: 1.75; font-size: 1.05rem; overscroll-behavior: contain; }
 .scroll p { margin: 0.35rem 0; }
-.scroll p[data-label]::before { content: attr(data-label); display: inline-block; min-width: 1.6rem; margin-right: 0.3rem; font-size: 0.7rem; color: var(--muted); }
+/* 番号はぶら下げにして、折り返した行が番号の下に回り込まないようにする */
+.scroll p[data-label] { position: relative; padding-left: 2rem; }
+.scroll p[data-label]::before { content: attr(data-label); position: absolute; left: 0; top: 0.35em; font-size: 0.7rem; color: var(--muted); }
+#en:not(:has(p[data-label]))::before { content: '「● 開始」を押すと、ここに英語が出ます'; display: block; padding-top: 1rem; color: var(--muted); }
+#ja:empty::before { content: 'ここに日本語訳が出ます'; display: block; padding-top: 1rem; color: var(--muted); }
 .interim { color: var(--muted); font-style: italic; }
 
-mark { background: var(--mark); color: inherit; text-decoration: underline; text-decoration-color: var(--mark-line); text-decoration-thickness: 2px; text-underline-offset: 3px; border-radius: 2px; padding: 0 1px; }
+mark { background: var(--mark); color: inherit; text-decoration: underline dotted; text-decoration-color: var(--mark-line); text-decoration-thickness: 1px; text-underline-offset: 3px; border-radius: 2px; padding: 0 1px; }
 mark[data-gloss] { cursor: help; }
 mark[data-gloss].open::after { content: ' (' attr(data-gloss) ')'; font-size: 0.85em; }
 
 .jump { position: absolute; right: 1rem; bottom: 1rem; background: var(--fg); color: var(--bg); border: none; box-shadow: 0 2px 8px #0004; }
 
-dialog { width: min(32rem, calc(100% - 2rem)); border: none; border-radius: 0.75rem; background: var(--bg); color: var(--fg); box-shadow: 0 8px 32px #0006; }
+dialog { width: min(32rem, calc(100% - 2rem)); max-height: calc(100dvh - 2rem); padding-bottom: 0; border: none; border-radius: 0.75rem; background: var(--bg); color: var(--fg); box-shadow: 0 8px 32px #0006; }
 dialog::backdrop { background: #0006; }
 dialog h2 { margin-top: 0; }
 dialog label { display: block; margin: 0.6rem 0; }
-dialog input[type='text'], dialog input[type='password'], dialog input[type='email'] { display: block; width: 100%; margin-top: 0.25rem; padding: 0.45rem; font: inherit; border-radius: 0.4rem; border: 1px solid var(--line); background: transparent; color: inherit; }
-fieldset { border: 1px solid var(--line); border-radius: 0.5rem; }
+dialog select, dialog textarea, dialog input[type='text'], dialog input[type='password'], dialog input[type='email'] { display: block; width: 100%; margin-top: 0.25rem; padding: 0.45rem; font: inherit; border-radius: 0.4rem; border: 1px solid var(--line); background: transparent; color: inherit; }
+fieldset { border: 0; padding: 0; margin: 0 0 1rem; }
+legend { padding: 0; font-weight: 600; }
+dialog label .hint, dialog p.hint { display: block; margin: 0.15rem 0 0 1.7rem; font-size: 0.8rem; color: var(--muted); }
+dialog p.hint { margin: -0.4rem 0 0.6rem; }
+details { margin: 0.5rem 0 1rem; }
+summary { cursor: pointer; color: var(--muted); }
 .note { font-size: 0.8rem; color: var(--muted); }
 
 .history-list { list-style: none; margin: 0; padding: 0; max-height: 60vh; overflow-y: auto; }
@@ -72,4 +83,6 @@ fieldset { border: 1px solid var(--line); border-radius: 0.5rem; }
 .history-meta { font-size: 0.8rem; color: var(--muted); }
 .history-actions { display: flex; flex-wrap: wrap; gap: 0.4rem; margin-top: 0.35rem; }
 .history-actions button { padding: 0.25rem 0.6rem; font-size: 0.85rem; }
-.actions { display: flex; justify-content: flex-end; gap: 0.5rem; margin-top: 0.75rem; }
+.history-actions .danger { margin-left: auto; color: var(--danger); border-color: var(--danger); }
+/* 保存ボタンが画面の外に出ないよう、ダイアログの下に固定する */
+.actions { display: flex; justify-content: flex-end; gap: 0.5rem; margin-top: 0.5rem; padding: 0.75rem 0; position: sticky; bottom: 0; background: var(--bg); border-top: 1px solid var(--line); }

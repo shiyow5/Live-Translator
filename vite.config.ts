@@ -5,7 +5,7 @@ const CSP = [
   "default-src 'self'",
   "script-src 'self'",
   "style-src 'self'",
-  "connect-src 'self' https://generativelanguage.googleapis.com https://api.mymemory.translated.net",
+  "connect-src 'self' https://generativelanguage.googleapis.com wss://generativelanguage.googleapis.com https://api.mymemory.translated.net",
   "img-src 'self' data:",
   "object-src 'none'",
   "base-uri 'none'",

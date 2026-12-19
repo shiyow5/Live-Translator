@@ -5,9 +5,11 @@ import {
   type Session,
 } from './history';
 import { downloadText, renderHistoryList, safeFilename } from './history-ui';
-import { countWords, extractKeywords } from './keywords';
+import { countWords, extractKeywords, topTerms } from './keywords';
 import { createTranslateQueue, type QueueResult } from './queue';
 import { createAutoScroller } from './scroll';
+import { pickAsr, type AsrKind } from './asr';
+import { createLiveTranscriber } from './live';
 import { isValidEmail, isValidModel, loadSettings, saveSettings, type Settings } from './settings';
 import { createRecognizer, getRecognitionCtor } from './speech';
 import { pickEngine } from './translate/pick';
@@ -19,6 +21,7 @@ const jaPane = byId<HTMLDivElement>('ja');
 const toggleBtn = byId<HTMLButtonElement>('toggle');
 const engineBadge = byId<HTMLSpanElement>('engine-badge');
 const kwBadge = byId<HTMLSpanElement>('kw-badge');
+const asrBadge = byId<HTMLSpanElement>('asr-badge');
 const message = byId<HTMLParagraphElement>('message');
 const dialog = byId<HTMLDialogElement>('settings');
 const historyDialog = byId<HTMLDialogElement>('history');
@@ -27,7 +30,9 @@ const historyList = byId<HTMLUListElement>('history-list');
 let settings: Settings = loadSettings();
 let engine: TranslatorEngine | null = null;
 let queue: ReturnType<typeof createTranslateQueue> | null = null;
-let recognizer: ReturnType<typeof createRecognizer> | null = null;
+type Recognizer = { start(): void | Promise<void>; stop(): void; setPhrases(terms: string[]): boolean };
+let recognizer: Recognizer | null = null;
+let asrKind: AsrKind | null = null;
 let running = false;
 /** 画面に出している講義。文や訳が届くたびに履歴へ保存する */
 let session: Session = newSession();
@@ -63,10 +68,61 @@ function showMessage(text: string, kind: 'info' | 'error' = 'info') {
   message.hidden = !text;
 }
 
+const SHORT_NAME = { gemini: 'Gemini', chrome: 'Chrome内蔵', mymemory: 'MyMemory' } as const;
+
+/** バッジは短い表記にし、詳しい説明は title(マウスを重ねると出る)に回す */
+function setBadge(el: HTMLElement, text: string, title: string) {
+  el.textContent = text;
+  el.title = title;
+}
+
+/** 開始前は設定から使う予定の方式を、開始後は実際に使っている翻訳エンジンを出す */
 function showEngine(e: TranslatorEngine | null) {
-  engineBadge.textContent = `翻訳: ${e ? e.name : '未開始'}`;
+  const geminiPlanned = settings.mode === 'gemini' && settings.apiKey !== '';
+  const kind = e?.kind ?? (geminiPlanned ? 'gemini' : null);
+  setBadge(engineBadge, `翻訳: ${e ? SHORT_NAME[e.kind] : geminiPlanned ? 'Gemini' : '無料'}`, e ? e.name : '開始すると使う翻訳が決まります');
   engineBadge.dataset.kind = e?.kind ?? '';
-  kwBadge.textContent = `キーワード: ${!e ? '—' : e.kind === 'gemini' ? 'Gemini が文脈から選ぶ' : '規則で抽出'}`;
+  setBadge(
+    kwBadge,
+    `重要語: ${kind === 'gemini' ? 'Gemini' : '簡易'}`,
+    kind === 'gemini' ? 'Gemini が文脈から重要語を選びます' : '講義でくり返し出た語や専門的な語を自動で選びます',
+  );
+}
+showEngine(null);
+
+
+function showAsr(kind: AsrKind | null) {
+  const text = kind === 'live' ? 'Gemini' : kind === 'browser' ? 'ブラウザ' : '使えません';
+  const title = kind === 'live' ? 'Gemini Live API で英語を聞き取ります' : kind === 'browser' ? 'ブラウザの音声認識で英語を聞き取ります' : 'このブラウザでは聞き取れません';
+  setBadge(asrBadge, `聞き取り: ${text}`, title);
+  asrBadge.dataset.kind = kind ?? '';
+}
+
+const hasWebSpeech = () => !!getRecognitionCtor();
+
+/** 文字起こしできるかを画面に反映する(設定を変えたときにも呼ぶ) */
+function refreshAvailability() {
+  const kind = pickAsr(settings, hasWebSpeech());
+  if (!running) {
+    showAsr(kind);
+    showEngine(null);
+  }
+  toggleBtn.disabled = !kind;
+  if (!kind) {
+    showMessage('このブラウザは英語の聞き取りに対応していません。「設定」で翻訳を Gemini にして APIキーを入れると使えます', 'error');
+  } else if (message.textContent?.startsWith('このブラウザは英語の聞き取り')) {
+    showMessage('');
+  }
+}
+
+let lastPhrases = '';
+/** Gemini の重要語と講義で繰り返し出た語を、音声認識に聞き取りやすい語として渡す(対応ブラウザのみ) */
+function updatePhrases() {
+  const list = [...new Set([...glossaryTerms().map((k) => k.en), ...topTerms(counts, 40)])].slice(0, 100);
+  const key = list.join('\n');
+  if (!recognizer || key === lastPhrases) return;
+  lastPhrases = key;
+  recognizer.setPhrases(list);
 }
 
 function persist() {
@@ -106,6 +162,7 @@ function onFinal(text: string) {
   session = upsertEn(session, { id, text, terms });
   persist();
   queue?.push({ id, text });
+  updatePhrases();
   enScroll.update();
 }
 
@@ -143,6 +200,7 @@ function onResult({ ids, result }: QueueResult) {
     }
   }
   persist();
+  updatePhrases();
   if (message.dataset.kind === 'error' || message.textContent?.startsWith('Gemini')) showMessage('');
   jaScroll.update();
 }
@@ -188,6 +246,7 @@ function showSession(s: Session) {
     jaPane.append(el);
   }
   if (engine) queue = makeQueue();
+  updatePhrases();
   enScroll.jump();
   jaScroll.jump();
 }
@@ -207,20 +266,32 @@ function setRunning(r: boolean) {
 }
 
 async function start() {
+  const kind = pickAsr(settings, hasWebSpeech());
+  if (!kind) return refreshAvailability();
+  const handlers = {
+    onFinal,
+    onInterim,
+    onError: (msg: string) => {
+      setRunning(false);
+      showMessage(msg, 'error');
+    },
+  };
+  if (!recognizer || kind !== asrKind) {
+    recognizer?.stop();
+    recognizer = kind === 'live' ? createLiveTranscriber(handlers, settings.apiKey) : createRecognizer(handlers);
+    asrKind = kind;
+    lastPhrases = '';
+  }
+  showAsr(kind);
+  toggleBtn.disabled = true;
   try {
-    recognizer ??= createRecognizer({
-      onFinal,
-      onInterim,
-      onError: (msg) => {
-        setRunning(false);
-        showMessage(msg, 'error');
-      },
-    });
-    toggleBtn.disabled = true;
     await prepareEngine();
-    recognizer.start();
+    updatePhrases();
+    // 開始に失敗したときは onError が停止状態に戻す
     setRunning(true);
+    await recognizer.start();
   } catch (e) {
+    setRunning(false);
     showMessage(e instanceof Error ? e.message : String(e), 'error');
   } finally {
     toggleBtn.disabled = false;
@@ -250,6 +321,7 @@ const rememberInput = field<HTMLInputElement>('remember');
 const modelInput = field<HTMLInputElement>('model');
 const emailInput = field<HTMLInputElement>('email');
 const settingsError = field<HTMLParagraphElement>('settings-error');
+const asrInputs = () => [...document.querySelectorAll<HTMLInputElement>('input[name="asr"]')];
 const modeInputs = () => [...document.querySelectorAll<HTMLInputElement>('input[name="mode"]')];
 const syncGeminiFields = () => (field('gemini-fields').hidden = !modeInputs().some((i) => i.checked && i.value === 'gemini'));
 
@@ -259,6 +331,7 @@ byId('settings-btn').addEventListener('click', () => {
   rememberInput.checked = settings.rememberKey;
   modelInput.value = settings.model;
   emailInput.value = settings.email;
+  for (const i of asrInputs()) i.checked = i.value === settings.asr;
   settingsError.hidden = true;
   syncGeminiFields();
   dialog.showModal();
@@ -272,6 +345,7 @@ byId('settings-save').addEventListener('click', async () => {
     rememberKey: rememberInput.checked,
     model: modelInput.value.trim(),
     email: emailInput.value.trim(),
+    asr: asrInputs().find((i) => i.checked)?.value === 'live' ? 'live' : 'browser',
   };
   const problem = !isValidModel(next.model)
     ? 'モデル名は英小文字・数字・「.」「-」だけで入力してください'
@@ -284,21 +358,21 @@ byId('settings-save').addEventListener('click', async () => {
   settings = next;
   saveSettings(settings);
   dialog.close();
-  if (running) {
-    try {
-      await prepareEngine();
-    } catch (e) {
-      showMessage(e instanceof Error ? e.message : String(e), 'error');
-    }
-  }
+  // 文字起こしと翻訳の方式が変わりうるので、録音中なら作り直して再開する
+  const wasRunning = running;
+  if (wasRunning) stop();
+  recognizer = null;
+  asrKind = null;
+  refreshAvailability();
+  if (wasRunning) await start();
 });
-
 
 // 新規と履歴
 byId('new-btn').addEventListener('click', () => {
   persist();
+  const saved = session.en.length > 0;
   showSession(newSession());
-  showMessage('');
+  showMessage(saved ? '前の講義を履歴に保存しました' : '');
 });
 
 function refreshHistory() {
@@ -338,7 +412,4 @@ byId('history-btn').addEventListener('click', () => {
 });
 byId('history-close').addEventListener('click', () => historyDialog.close());
 
-if (!getRecognitionCtor()) {
-  showMessage('このブラウザは音声認識に対応していません。Chrome、Edge、Safari を使ってください', 'error');
-  toggleBtn.disabled = true;
-}
+refreshAvailability();

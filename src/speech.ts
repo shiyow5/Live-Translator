@@ -8,10 +8,16 @@ interface RecognitionLike {
   onresult: ((e: RecEvent) => void) | null;
   onerror: ((e: { error: string }) => void) | null;
   onend: (() => void) | null;
+  phrases?: unknown[];
   start(): void;
   stop(): void;
 }
 export type RecognitionCtor = new () => RecognitionLike;
+/** Chrome 142+ の文脈バイアス用。boost は 0〜10 */
+export type PhraseCtor = new (phrase: string, boost?: number) => unknown;
+const PHRASE_BOOST = 3;
+
+const getPhraseCtor = () => (globalThis as { SpeechRecognitionPhrase?: PhraseCtor }).SpeechRecognitionPhrase;
 
 type Handlers = { onFinal(text: string): void; onInterim(text: string): void; onError(message: string): void };
 
@@ -26,13 +32,18 @@ const FATAL: Record<string, string> = {
   'audio-capture': 'マイクが見つかりません',
 };
 
-export function createRecognizer(h: Handlers, Ctor: RecognitionCtor | undefined = getRecognitionCtor()) {
+export function createRecognizer(
+  h: Handlers,
+  Ctor: RecognitionCtor | undefined = getRecognitionCtor(),
+  Phrase: PhraseCtor | undefined = getPhraseCtor(),
+) {
   if (!Ctor) throw new Error('このブラウザは音声認識に対応していません。Chrome、Edge、Safari を使ってください');
   const rec = new Ctor();
   rec.lang = 'en-US';
   rec.continuous = true;
   rec.interimResults = true;
   let running = false;
+  let phrasesOk = !!Phrase && 'phrases' in rec;
 
   rec.onresult = (e) => {
     let interim = '';
@@ -48,6 +59,12 @@ export function createRecognizer(h: Handlers, Ctor: RecognitionCtor | undefined 
     h.onInterim(interim.trim());
   };
   rec.onerror = (e) => {
+    // サーバー側の認識が用語の指定に対応していないときは、指定だけやめて認識は続ける(onend で再開する)
+    if (e.error === 'phrases-not-supported') {
+      phrasesOk = false;
+      rec.phrases = [];
+      return;
+    }
     // no-speech や network などは onend の自動再開に任せる
     if (FATAL[e.error]) {
       running = false;
@@ -73,6 +90,17 @@ export function createRecognizer(h: Handlers, Ctor: RecognitionCtor | undefined 
     stop() {
       running = false;
       rec.stop();
+    },
+    /** 聞き取りやすくする語を渡す。対応していなければ false */
+    setPhrases(terms: string[]): boolean {
+      if (!phrasesOk || !Phrase) return false;
+      try {
+        rec.phrases = terms.map((t) => new Phrase(t, PHRASE_BOOST));
+        return true;
+      } catch {
+        phrasesOk = false;
+        return false;
+      }
     },
   };
 }

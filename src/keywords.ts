@@ -65,6 +65,10 @@ export function countWords(text: string, counts: ReadonlyMap<string, number>): M
   return next;
 }
 
+/** 講義中に 3 回以上出た語と用語を、多い順に n 個 */
+export const topTerms = (counts: ReadonlyMap<string, number>, n: number): string[] =>
+  [...counts].filter(([, c]) => c >= 3).sort((a, b) => b[1] - a[1]).slice(0, n).map(([k]) => k);
+
 type Pick = { word: string; key: string; score: number };
 
 const overlaps = (a: string, b: string) => ` ${a} `.includes(` ${b} `) || ` ${b} `.includes(` ${a} `);

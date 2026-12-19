@@ -11,6 +11,7 @@
       <button id="toggle" type="button" class="primary">● 開始</button>
       <div class="status" aria-live="polite">
         <span id="engine-badge" class="badge">翻訳: 未開始</span>
+        <span id="asr-badge" class="badge"></span>
         <span id="kw-badge" class="badge">キーワード: —</span>
       </div>
       <button id="new-btn" type="button" title="今の講義を履歴に残して画面を空にする">＋ 新規</button>
@@ -20,12 +21,12 @@
     <p id="message" class="message" role="status" hidden></p>
     <main class="panes">
       <section class="pane" aria-label="英語の文字起こし">
-        <h2>ENGLISH</h2>
+        <h2>英語</h2>
         <div id="en" class="scroll"></div>
         <button type="button" class="jump" data-for="en" hidden>↓ 最新へ</button>
       </section>
       <section class="pane" aria-label="日本語訳">
-        <h2>日本語</h2>
+        <h2>日本語訳</h2>
         <div id="ja" class="scroll"></div>
         <button type="button" class="jump" data-for="ja" hidden>↓ 最新へ</button>
       </section>
@@ -34,35 +35,45 @@
     <dialog id="settings" aria-labelledby="settings-title">
       <h2 id="settings-title">設定</h2>
       <fieldset>
-        <legend>翻訳の方式</legend>
-        <label><input type="radio" name="mode" value="free" /> 無料(Chrome内蔵翻訳、使えなければ MyMemory)</label>
-        <label><input type="radio" name="mode" value="gemini" /> Gemini(APIキーが必要。文脈を見て訳し、重要語も選ぶ)</label>
+        <legend>翻訳</legend>
+        <label><input type="radio" name="mode" value="free" /> 無料<span class="hint">APIキーは不要。訳はシンプルです</span></label>
+        <label><input type="radio" name="mode" value="gemini" /> Gemini(高精度)<span class="hint">APIキーが必要。文脈を見て訳し、重要語も選びます</span></label>
       </fieldset>
       <div id="gemini-fields">
         <label>Gemini APIキー
           <input id="api-key" type="password" autocomplete="off" spellcheck="false" />
         </label>
-        <label class="inline"><input id="remember" type="checkbox" /> この端末に保存する(共用のPCでは使わないでください。同じ GitHub アカウントで公開している他のページからも読めます)</label>
-        <label>モデル名
+        <p class="hint">キーは <a href="https://aistudio.google.com/apikey" target="_blank" rel="noopener noreferrer">Google AI Studio</a> で無料で作れます。無料枠では、送った内容が Google の製品改善に使われます。</p>
+        <label class="check"><input id="remember" type="checkbox" /> この端末に保存する<span class="hint">共用のPCではオフに。同じサイトの他のページからも読める状態になります</span></label>
+        <fieldset>
+          <legend>英語の聞き取り</legend>
+          <label><input type="radio" name="asr" value="browser" /> ブラウザ(標準)<span class="hint">追加の設定は不要。Chrome では音声が Google のサーバーで処理されます</span></label>
+          <label><input type="radio" name="asr" value="live" /> Gemini(高精度)<span class="hint">なまりのある英語にも強く、どのブラウザでも使えます。音声を Google に送ります</span></label>
+        </fieldset>
+      </div>
+      <details>
+        <summary>詳しい設定(ふつうは変更不要)</summary>
+        <label>Gemini のモデル名
           <input id="model" type="text" autocomplete="off" spellcheck="false" />
         </label>
-        <p class="note">キーは <a href="https://aistudio.google.com/apikey" target="_blank" rel="noopener noreferrer">Google AI Studio</a> で作れます。無料枠では、送った文が Google の製品改善に使われます。</p>
-      </div>
-      <label>MyMemory 用のメールアドレス(任意。MyMemory に送られ、1日の上限が約5千字から約5万字に増えます)
-        <input id="email" type="email" autocomplete="email" />
-      </label>
-      <p class="note">音声はブラウザの音声認識で文字にします(Chrome では Google のサーバーで処理されます)。文字にした講義の内容は、選んだ翻訳サービスへ送られます。録音や外部への送信が許されるかは、授業の方針に従ってください。</p>
+        <label>メールアドレス(任意)
+          <input id="email" type="email" autocomplete="email" />
+          <span class="hint">無料翻訳の1日の上限が約5千字から約5万字に増えます。翻訳サービスに送られます</span>
+        </label>
+      </details>
+      <p class="note">聞き取った英語は、選んだ翻訳サービスに送られます。録音や外部への送信が授業で認められているか、確かめてから使ってください。</p>
       <p id="settings-error" class="message" data-kind="error" hidden></p>
       <div class="actions">
         <button id="settings-cancel" type="button">キャンセル</button>
         <button id="settings-save" type="button" class="primary">保存</button>
       </div>
     </dialog>
+
     <dialog id="history" aria-labelledby="history-title">
       <h2 id="history-title">履歴</h2>
-      <p class="note">履歴はこの端末のブラウザの中にだけ保存され、外部には送られません。共用のPCでは、使い終わったら削除してください。</p>
       <ul id="history-list" class="history-list"></ul>
       <p id="history-empty" class="note" hidden>まだ履歴はありません。</p>
+      <p class="note">履歴はこの端末にだけ保存されます。共用のPCでは、使い終わったら削除してください。</p>
       <div class="actions">
         <button id="history-close" type="button">閉じる</button>
       </div>

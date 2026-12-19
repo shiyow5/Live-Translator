@@ -14,6 +14,8 @@ describe('renderHistoryList', () => {
     expect(list.querySelector('img')).toBeNull();
     expect(items[0].querySelector('.history-title')!.textContent).toBe('<img src=x onerror=alert(1)>');
     expect(items[1].dataset.current).toBe('true');
+    expect([...items[1].querySelectorAll('button')].map((x) => x.textContent)).not.toContain('開く');
+    expect(items[0].querySelector('.danger')!.textContent).toBe('削除');
     expect(items[0].querySelector('.history-meta')!.textContent).toContain('1文');
     const buttons = [...items[0].querySelectorAll('button')];
     expect(buttons.map((x) => x.textContent)).toEqual(['開く', '名前を変更', 'テキストで保存', '削除']);

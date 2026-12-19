@@ -7,8 +7,7 @@ type Handlers = {
   remove(s: Session): void;
 };
 
-const fmt = (t: number) =>
-  new Date(t).toLocaleString('ja-JP', { year: 'numeric', month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit' });
+const fmt = (t: number) => new Date(t).toLocaleString('ja-JP', { month: 'numeric', day: 'numeric', hour: '2-digit', minute: '2-digit' });
 
 function el(tag: string, className: string, text = ''): HTMLElement {
   const e = document.createElement(tag);
@@ -17,8 +16,9 @@ function el(tag: string, className: string, text = ''): HTMLElement {
   return e;
 }
 
-function button(text: string, onClick: () => void): HTMLButtonElement {
+function button(text: string, onClick: () => void, className = ''): HTMLButtonElement {
   const b = document.createElement('button');
+  b.className = className;
   b.type = 'button';
   b.textContent = text;
   b.addEventListener('click', onClick);
@@ -30,17 +30,19 @@ export function renderHistoryList(list: HTMLElement, sessions: Session[], curren
   list.replaceChildren(
     ...sessions.map((s) => {
       const li = document.createElement('li');
-      if (s.id === currentId) li.dataset.current = 'true';
+      const current = s.id === currentId;
+      if (current) li.dataset.current = 'true';
       const actions = el('div', 'history-actions');
+      // 表示中の講義は開き直す意味がないので「開く」を出さない
+      if (!current) actions.append(button('開く', () => h.open(s)));
       actions.append(
-        button('開く', () => h.open(s)),
         button('名前を変更', () => h.rename(s)),
         button('テキストで保存', () => h.download(s)),
-        button('削除', () => h.remove(s)),
+        button('削除', () => h.remove(s), 'danger'),
       );
       li.append(
         el('div', 'history-title', s.title),
-        el('div', 'history-meta', `${s.en.length}文 ・ 最終更新 ${fmt(s.updatedAt)}`),
+        el('div', 'history-meta', `${s.en.length}文 ・ ${fmt(s.updatedAt)} 更新`),
         actions,
       );
       return li;
