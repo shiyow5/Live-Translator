@@ -104,6 +104,45 @@ test('自動スクロールは末尾で追従し、上に戻すと止まって�
   await expect.poll(atBottom).toBe(true);
 });
 
+test('新規で画面が空になり、履歴から開く・名前変更・保存・削除ができる', async ({ page }) => {
+  await stubBrowserApis(page);
+  await page.goto('/');
+  await page.getByRole('button', { name: '● 開始' }).click();
+  await say(page, 'first lecture sentence');
+  await expect(page.locator('#ja p')).toHaveCount(1);
+
+  await page.getByRole('button', { name: /新規/ }).click();
+  await expect(page.locator('#en p:not(.interim)')).toHaveCount(0);
+  await expect(page.locator('#ja p')).toHaveCount(0);
+  // 録音は続いていて、新しい文は新しいセッションに入る
+  await say(page, 'second lecture sentence');
+  await expect(page.locator('#ja p')).toHaveText(['訳:second lecture sentence']);
+
+  // 再読み込みしても履歴は残る
+  await page.reload();
+  await page.getByRole('button', { name: '履歴' }).click();
+  const items = page.locator('#history-list li');
+  await expect(items).toHaveCount(2);
+
+  page.once('dialog', (d) => d.accept('熱力学 第1回'));
+  await items.nth(1).getByRole('button', { name: '名前を変更' }).click();
+  await expect(page.locator('#history-list .history-title')).toContainText(['熱力学 第1回']);
+
+  const download = page.waitForEvent('download');
+  await page.locator('#history-list li', { hasText: '熱力学 第1回' }).getByRole('button', { name: 'テキストで保存' }).click();
+  expect((await download).suggestedFilename()).toBe('熱力学 第1回.txt');
+
+  await page.locator('#history-list li', { hasText: '熱力学 第1回' }).getByRole('button', { name: '開く' }).click();
+  await expect(page.locator('#en p:not(.interim)')).toHaveText(['first lecture sentence']);
+  await expect(page.locator('#ja p')).toHaveText(['訳:first lecture sentence']);
+
+  await page.getByRole('button', { name: '履歴' }).click();
+  page.once('dialog', (d) => d.accept());
+  await page.locator('#history-list li', { hasText: '熱力学 第1回' }).getByRole('button', { name: '削除' }).click();
+  await expect(page.locator('#history-list li')).toHaveCount(1);
+  await expect(page.locator('#en p:not(.interim)')).toHaveCount(0);
+});
+
 test('スマホは上下、PC は左右に並ぶ', async ({ page, isMobile }) => {
   await stubBrowserApis(page);
   await page.goto('/');

@@ -19,6 +19,11 @@ body { display: flex; flex-direction: column; height: 100dvh; }
 
 .bar { display: flex; align-items: center; gap: 0.5rem; padding: 0.5rem 0.75rem; border-bottom: 1px solid var(--line); flex-wrap: wrap; }
 .status { flex: 1; display: flex; gap: 0.4rem; flex-wrap: wrap; min-width: 0; }
+/* スマホではボタンを 1 段目、バッジを 2 段目に並べる */
+@media (max-width: 767px) {
+  .status { order: 1; flex-basis: 100%; }
+  #settings-btn { margin-left: auto; }
+}
 .badge { font-size: 0.8rem; padding: 0.15rem 0.6rem; border-radius: 999px; background: #8882; }
 .badge[data-kind='gemini'] { background: #4285f433; }
 .badge[data-kind='chrome'] { background: #16a34a33; }
@@ -59,4 +64,12 @@ dialog label { display: block; margin: 0.6rem 0; }
 dialog input[type='text'], dialog input[type='password'], dialog input[type='email'] { display: block; width: 100%; margin-top: 0.25rem; padding: 0.45rem; font: inherit; border-radius: 0.4rem; border: 1px solid var(--line); background: transparent; color: inherit; }
 fieldset { border: 1px solid var(--line); border-radius: 0.5rem; }
 .note { font-size: 0.8rem; color: var(--muted); }
+
+.history-list { list-style: none; margin: 0; padding: 0; max-height: 60vh; overflow-y: auto; }
+.history-list li { padding: 0.6rem 0; border-bottom: 1px solid var(--line); }
+.history-list li[data-current='true'] .history-title::after { content: '(表示中)'; margin-left: 0.4rem; font-size: 0.75rem; font-weight: normal; color: var(--accent); }
+.history-title { font-weight: 600; word-break: break-all; }
+.history-meta { font-size: 0.8rem; color: var(--muted); }
+.history-actions { display: flex; flex-wrap: wrap; gap: 0.4rem; margin-top: 0.35rem; }
+.history-actions button { padding: 0.25rem 0.6rem; font-size: 0.85rem; }
 .actions { display: flex; justify-content: flex-end; gap: 0.5rem; margin-top: 0.75rem; }

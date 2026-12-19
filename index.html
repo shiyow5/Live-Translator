@@ -13,6 +13,8 @@
         <span id="engine-badge" class="badge">翻訳: 未開始</span>
         <span id="kw-badge" class="badge">キーワード: —</span>
       </div>
+      <button id="new-btn" type="button" title="今の講義を履歴に残して画面を空にする">＋ 新規</button>
+      <button id="history-btn" type="button">履歴</button>
       <button id="settings-btn" type="button" aria-label="設定">⚙ 設定</button>
     </header>
     <p id="message" class="message" role="status" hidden></p>
@@ -54,6 +56,15 @@
       <div class="actions">
         <button id="settings-cancel" type="button">キャンセル</button>
         <button id="settings-save" type="button" class="primary">保存</button>
+      </div>
+    </dialog>
+    <dialog id="history" aria-labelledby="history-title">
+      <h2 id="history-title">履歴</h2>
+      <p class="note">履歴はこの端末のブラウザの中にだけ保存され、外部には送られません。共用のPCでは、使い終わったら削除してください。</p>
+      <ul id="history-list" class="history-list"></ul>
+      <p id="history-empty" class="note" hidden>まだ履歴はありません。</p>
+      <div class="actions">
+        <button id="history-close" type="button">閉じる</button>
       </div>
     </dialog>
     <script type="module" src="/src/main.ts"></script>

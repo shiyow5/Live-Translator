@@ -1,5 +1,10 @@
 import './style.css';
 import { renderHighlighted } from './highlight';
+import {
+  deleteSession, loadSessions, newSession, nextIdOf, renameSession, saveSession, sessionToText, upsertEn, upsertJa,
+  type Session,
+} from './history';
+import { downloadText, renderHistoryList, safeFilename } from './history-ui';
 import { countWords, extractKeywords } from './keywords';
 import { createTranslateQueue, type QueueResult } from './queue';
 import { createAutoScroller } from './scroll';
@@ -16,15 +21,19 @@ const engineBadge = byId<HTMLSpanElement>('engine-badge');
 const kwBadge = byId<HTMLSpanElement>('kw-badge');
 const message = byId<HTMLParagraphElement>('message');
 const dialog = byId<HTMLDialogElement>('settings');
+const historyDialog = byId<HTMLDialogElement>('history');
+const historyList = byId<HTMLUListElement>('history-list');
 
 let settings: Settings = loadSettings();
 let engine: TranslatorEngine | null = null;
 let queue: ReturnType<typeof createTranslateQueue> | null = null;
 let recognizer: ReturnType<typeof createRecognizer> | null = null;
 let running = false;
+/** 画面に出している講義。文や訳が届くたびに履歴へ保存する */
+let session: Session = newSession();
 let counts: ReadonlyMap<string, number> = new Map();
 let nextId = 1;
-const enParagraphs = new Map<number, { el: HTMLParagraphElement; text: string }>();
+const enParagraphs = new Map<number, HTMLParagraphElement>();
 /** 訳の途中経過を表示している段落(先頭の文の番号で引く) */
 const jaParagraphs = new Map<number, HTMLParagraphElement>();
 /** Gemini が選んだ重要語(英語の小文字 → 語)。新しい文にも同じ強調をかけ、訳語をそろえるためにエンジンへ渡す */
@@ -60,25 +69,22 @@ function showEngine(e: TranslatorEngine | null) {
   kwBadge.textContent = `キーワード: ${!e ? '—' : e.kind === 'gemini' ? 'Gemini が文脈から選ぶ' : '規則で抽出'}`;
 }
 
-const label = (ids: number[]) => (ids.length > 1 ? `${ids[0]}–${ids[ids.length - 1]}` : String(ids[0]));
-
-function onFinal(text: string) {
-  const id = nextId++;
-  counts = countWords(text, counts);
-  const el = document.createElement('p');
-  el.dataset.label = String(id);
-  if (engine?.kind === 'gemini') renderHighlighted(el, text, glossaryTerms().map((k) => k.en), enGloss());
-  else renderHighlighted(el, text, extractKeywords(text, counts), new Map());
-  enPane.insertBefore(el, interim);
-  enParagraphs.set(id, { el, text });
-  interim.textContent = '';
-  queue?.push({ id, text });
-  enScroll.update();
+function persist() {
+  try {
+    saveSession(session);
+  } catch {
+    showMessage('履歴の保存容量がいっぱいです。「履歴」から古い講義を削除してください', 'error');
+  }
 }
 
-function onInterim(text: string) {
-  interim.textContent = text;
-  enScroll.update();
+const label = (ids: number[]) => (ids.length > 1 ? `${ids[0]}–${ids[ids.length - 1]}` : String(ids[0]));
+
+function addEnParagraph(id: number, text: string, terms: string[]) {
+  const el = document.createElement('p');
+  el.dataset.label = String(id);
+  renderHighlighted(el, text, terms, enGloss());
+  enPane.insertBefore(el, interim);
+  enParagraphs.set(id, el);
 }
 
 function jaParagraph(ids: number[]): HTMLParagraphElement {
@@ -91,6 +97,23 @@ function jaParagraph(ids: number[]): HTMLParagraphElement {
   return el;
 }
 
+function onFinal(text: string) {
+  const id = nextId++;
+  counts = countWords(text, counts);
+  const terms = engine?.kind === 'gemini' ? glossaryTerms().map((k) => k.en) : extractKeywords(text, counts);
+  addEnParagraph(id, text, terms);
+  interim.textContent = '';
+  session = upsertEn(session, { id, text, terms });
+  persist();
+  queue?.push({ id, text });
+  enScroll.update();
+}
+
+function onInterim(text: string) {
+  interim.textContent = text;
+  enScroll.update();
+}
+
 function onPartial({ ids, ja }: { ids: number[]; ja: string }) {
   jaParagraph(ids).textContent = ja;
   jaScroll.update();
@@ -101,19 +124,25 @@ function onResult({ ids, result }: QueueResult) {
   if (kws.length > 0) {
     const merged = [...glossary, ...kws.map((k): [string, Keyword] => [k.en.toLowerCase(), k])];
     glossary = new Map(merged.slice(-GLOSSARY_MAX));
+    session = { ...session, glossary: glossaryTerms() };
   }
   const el = jaParagraph(ids);
   jaParagraphs.delete(ids[0]);
+  const jaTerms = engine?.kind === 'gemini' ? glossaryTerms().map((k) => k.ja) : [];
+  renderHighlighted(el, result.ja, jaTerms, jaGloss());
+  session = upsertJa(session, { ids, text: result.ja, terms: jaTerms });
   if (engine?.kind === 'gemini') {
-    renderHighlighted(el, result.ja, glossaryTerms().map((k) => k.ja), jaGloss());
     // 英語側も、これまでの重要語すべてで強調し直して訳語を添える
+    const enTerms = glossaryTerms().map((k) => k.en);
     for (const id of ids) {
       const p = enParagraphs.get(id);
-      if (p) renderHighlighted(p.el, p.text, glossaryTerms().map((k) => k.en), enGloss());
+      const entry = session.en.find((e) => e.id === id);
+      if (!p || !entry) continue;
+      renderHighlighted(p, entry.text, enTerms, enGloss());
+      session = upsertEn(session, { ...entry, terms: enTerms });
     }
-  } else {
-    el.textContent = result.ja;
   }
+  persist();
   if (message.dataset.kind === 'error' || message.textContent?.startsWith('Gemini')) showMessage('');
   jaScroll.update();
 }
@@ -126,17 +155,47 @@ function onError(e: unknown) {
   }
 }
 
+/** 訳の受け取り口をセッションごとに作る。切り替え後に届いた前のセッションの訳は捨てる */
+function makeQueue() {
+  const sid = session.id;
+  const current = () => session.id === sid;
+  return createTranslateQueue({
+    getEngine: () => (current() ? engine : null),
+    onResult: (r) => current() && onResult(r),
+    onPartial: (p) => current() && onPartial(p),
+    getTerms: () => glossaryTerms().slice(-30),
+    onError: (e) => current() && onError(e),
+    minIntervalMs: engine?.kind === 'gemini' ? 4000 : 0,
+  });
+}
+
+/** セッションを画面に読み込む(新規なら空になる) */
+function showSession(s: Session) {
+  session = s;
+  nextId = nextIdOf(s);
+  counts = s.en.reduce((c, e) => countWords(e.text, c), new Map<string, number>() as ReadonlyMap<string, number>);
+  glossary = new Map(s.glossary.map((k): [string, Keyword] => [k.en.toLowerCase(), k]));
+  enParagraphs.clear();
+  jaParagraphs.clear();
+  interim.textContent = '';
+  enPane.replaceChildren(interim);
+  jaPane.replaceChildren();
+  for (const e of s.en) addEnParagraph(e.id, e.text, e.terms);
+  for (const j of s.ja) {
+    const el = document.createElement('p');
+    el.dataset.label = label(j.ids);
+    renderHighlighted(el, j.text, j.terms, jaGloss());
+    jaPane.append(el);
+  }
+  if (engine) queue = makeQueue();
+  enScroll.jump();
+  jaScroll.jump();
+}
+
 async function prepareEngine() {
   showMessage('翻訳の準備中…(初回は翻訳モデルのダウンロードに時間がかかることがあります)');
   engine = await pickEngine(settings);
-  queue = createTranslateQueue({
-    getEngine: () => engine,
-    onResult,
-    onPartial,
-    getTerms: () => glossaryTerms().slice(-30),
-    onError,
-    minIntervalMs: engine.kind === 'gemini' ? 4000 : 0,
-  });
+  queue = makeQueue();
   showEngine(engine);
   showMessage(settings.mode === 'gemini' && !settings.apiKey ? 'APIキーが未設定のため、無料の翻訳を使っています' : '');
 }
@@ -233,6 +292,51 @@ byId('settings-save').addEventListener('click', async () => {
     }
   }
 });
+
+
+// 新規と履歴
+byId('new-btn').addEventListener('click', () => {
+  persist();
+  showSession(newSession());
+  showMessage('');
+});
+
+function refreshHistory() {
+  const sessions = loadSessions();
+  byId('history-empty').hidden = sessions.length > 0;
+  renderHistoryList(historyList, sessions, session.id, {
+    open(s) {
+      if (running) stop();
+      showSession(s);
+      historyDialog.close();
+    },
+    rename(s) {
+      const base = s.id === session.id ? session : s;
+      const title = prompt('新しい名前', base.title);
+      if (title === null) return;
+      const renamed = renameSession(base, title);
+      if (renamed.id === session.id) session = renamed;
+      saveSession(renamed);
+      refreshHistory();
+    },
+    download(s) {
+      downloadText(safeFilename(s.title), sessionToText(s.id === session.id ? session : s));
+    },
+    remove(s) {
+      if (!confirm(`「${s.title}」を削除しますか?元に戻せません`)) return;
+      deleteSession(s.id);
+      if (s.id === session.id) showSession(newSession());
+      refreshHistory();
+    },
+  });
+}
+
+byId('history-btn').addEventListener('click', () => {
+  persist();
+  refreshHistory();
+  historyDialog.showModal();
+});
+byId('history-close').addEventListener('click', () => historyDialog.close());
 
 if (!getRecognitionCtor()) {
   showMessage('このブラウザは音声認識に対応していません。Chrome、Edge、Safari を使ってください', 'error');
