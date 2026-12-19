@@ -13,7 +13,20 @@ describe('createEphemeralToken', () => {
     expect(init.headers['x-goog-api-key']).toBe('SECRET');
     const body = JSON.parse(init.body);
     expect(body).toMatchObject({ uses: 1, newSessionExpireTime: '2026-12-19T01:01:00.000Z', expireTime: '2026-12-19T01:30:00.000Z' });
-    expect(body.liveConnectConstraints.model).toBe(`models/${LIVE_MODEL}`);
+    // REST では SDK の liveConnectConstraints ではなく bidiGenerateContentSetup に、接続時と同じ設定を入れる
+    expect(body.liveConnectConstraints).toBeUndefined();
+    expect(body.bidiGenerateContentSetup).toEqual({
+      model: `models/${LIVE_MODEL}`,
+      generationConfig: { responseModalities: ['TEXT'] },
+      inputAudioTranscription: { languageCodes: [] },
+    });
+  });
+  it('エラーのときは Google が返した理由を出し、キーの文字列は伏せる', async () => {
+    const res = new Response(JSON.stringify({ error: { code: 400, message: 'Bad thing near SECRET happened' } }), { status: 400 });
+    const err = await createEphemeralToken('SECRET', vi.fn().mockResolvedValue(res)).catch((e) => e);
+    expect(err.message).toContain('Bad thing near *** happened');
+    expect(err.message).toContain('HTTP 400');
+    expect(err.message).not.toContain('SECRET');
   });
   it('429 は QuotaError、403 はキーの誤り、形の違う応答は例外', async () => {
     await expect(createEphemeralToken('k', vi.fn().mockResolvedValue(new Response('', { status: 429 })))).rejects.toBeInstanceOf(QuotaError);

@@ -7,6 +7,24 @@ const TOKEN_URL = 'https://generativelanguage.googleapis.com/v1beta/auth_tokens'
 const WS_URL = 'wss://generativelanguage.googleapis.com/ws/google.ai.generativelanguage.v1beta.GenerativeService.BidiGenerateContentConstrained';
 const MAX_FAILURES = 3;
 
+// 一時トークンに固定する設定と、接続後に送る設定は同じものにする
+const SETUP = {
+  model: `models/${LIVE_MODEL}`,
+  generationConfig: { responseModalities: ['TEXT'] },
+  // 空にすると言語(講師の英語の種類を含む)を自動で判別する
+  inputAudioTranscription: { languageCodes: [] },
+};
+
+/** Google が返したエラーの理由。念のためキーの文字列は伏せる */
+async function errorReason(res: Response, apiKey: string): Promise<string> {
+  try {
+    const msg = (await res.json())?.error?.message;
+    return typeof msg === 'string' ? msg.split(apiKey).join('***').slice(0, 200) : '';
+  } catch {
+    return '';
+  }
+}
+
 /** キーをヘッダで送り、1 回だけ使えるモデル固定の一時トークンを作る */
 export async function createEphemeralToken(apiKey: string, fetchFn: typeof fetch = (...a) => fetch(...a), now = Date.now()): Promise<string> {
   const res = await fetchFn(TOKEN_URL, {
@@ -16,12 +34,16 @@ export async function createEphemeralToken(apiKey: string, fetchFn: typeof fetch
       uses: 1,
       expireTime: new Date(now + 30 * 60_000).toISOString(),
       newSessionExpireTime: new Date(now + 60_000).toISOString(),
-      liveConnectConstraints: { model: `models/${LIVE_MODEL}` },
+      // REST の項目名。SDK の liveConnectConstraints は REST では通じない
+      bidiGenerateContentSetup: SETUP,
     }),
   });
   if (res.status === 429) throw new QuotaError('Gemini Live APIの回数制限に達しました');
-  if ([400, 401, 403, 404].includes(res.status)) throw new Error(`Gemini Live API: APIキーを確認してください(HTTP ${res.status})`);
-  if (!res.ok) throw new Error(`Gemini Live API: HTTP ${res.status}`);
+  if (!res.ok) {
+    const reason = await errorReason(res, apiKey);
+    const hint = [401, 403].includes(res.status) ? 'APIキーを確認してください' : '要求が受け付けられませんでした';
+    throw new Error(`Gemini Live API: ${reason || hint}(HTTP ${res.status})`);
+  }
   const d = await res.json();
   if (typeof d?.name !== 'string' || !d.name) throw new Error('Gemini Live API: トークンを取得できませんでした');
   return d.name;
@@ -90,15 +112,7 @@ export function createLiveTranscriber(h: Handlers, apiKey: string, deps: Deps = 
     if (!running) return;
     const sock = new deps.WebSocket(`${WS_URL}?access_token=${encodeURIComponent(token)}`);
     ws = sock;
-    sock.onopen = () =>
-      sock.send(JSON.stringify({
-        setup: {
-          model: `models/${LIVE_MODEL}`,
-          generationConfig: { responseModalities: ['TEXT'] },
-          // 空にすると言語(講師の英語の種類を含む)を自動で判別する
-          inputAudioTranscription: { languageCodes: [] },
-        },
-      }));
+    sock.onopen = () => sock.send(JSON.stringify({ setup: SETUP }));
     sock.onmessage = (e: MessageEvent) => {
       if (typeof e.data === 'string') handle(e.data);
       else void (e.data as Blob).text().then(handle);
