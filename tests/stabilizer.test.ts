@@ -63,6 +63,26 @@ describe('createStabilizer', () => {
     s.interim('the lecture about heat and');
     expect(commits).toEqual([]);
   });
+  it('頭の言い直しで確定済みの末尾の語まで変わっても、境目の語を重ねない', () => {
+    const { s, commits } = setup();
+    s.interim('today we talk about the entropy of a closed system and');
+    expect(commits).toEqual(['today we talk about the entropy of a']);
+    // 確定文では頭に語が増え、確定済みの末尾にあった the が消えている
+    s.final('OK so today we talk about entropy of a closed system and more.');
+    expect(commits).toEqual(['today we talk about the entropy of a', 'closed system and more.']);
+  });
+  it('頭の言い直しで語が減っても、境目の語を欠かさない', () => {
+    const { s, commits } = setup();
+    s.interim('we we talk about the entropy of a closed system and');
+    s.final('We talk about entropy of a closed system and its heat.');
+    expect(commits).toEqual(['we we talk about the entropy of a', 'closed system and its heat.']);
+  });
+  it('途中経過で確定済みの語が別の語に聞き直されても、続きから扱う', () => {
+    const { s, commits } = setup();
+    s.interim('the heat engine takes energy from a hot source and then');
+    s.interim('heat engine takes energy from the hot source and then turns some of it into useful work and rejects heat');
+    expect(commits.join(' ')).toBe('the heat engine takes energy from a hot source and then turns some of it into useful work');
+  });
   it('salvage で残りを確定し、何も無ければ何もしない', () => {
     const { s, commits } = setup();
     s.salvage();
