@@ -18,7 +18,7 @@ describe('createEphemeralToken', () => {
     expect(body.bidiGenerateContentSetup).toEqual({
       model: `models/${LIVE_MODEL}`,
       generationConfig: { responseModalities: ['TEXT'] },
-      inputAudioTranscription: { languageCodes: [] },
+      inputAudioTranscription: { languageCodes: [], mode: 'SMART' },
     });
   });
   it('エラーのときは Google が返した理由を出し、キーの文字列は伏せる', async () => {
@@ -40,6 +40,7 @@ describe('parseServerMessage', () => {
     expect(parseServerMessage('{"setupComplete":{}}')).toEqual({ ready: true });
     expect(parseServerMessage('{"serverContent":{"interimInputTranscription":{"text":"entro"}}}')).toEqual({ interim: 'entro' });
     expect(parseServerMessage('{"serverContent":{"inputTranscription":{"text":" entropy increases "}}}')).toEqual({ final: 'entropy increases' });
+    expect(parseServerMessage('{"goAway":{"timeLeft":"10s"}}')).toEqual({ goAway: true });
     expect(parseServerMessage('{"other":1}')).toEqual({});
     expect(parseServerMessage('oops')).toEqual({});
   });
@@ -67,6 +68,8 @@ function setup() {
     WebSocket: FakeWS as any,
     startCapture: vi.fn(async (onChunk: (b64: string) => void) => { push = onChunk; return capture; }),
     reconnectDelayMs: 1,
+    drainMs: 5,
+    rotateMs: 60_000,
   };
   const h = { onFinal: vi.fn(), onInterim: vi.fn(), onError: vi.fn() };
   const t = createLiveTranscriber(h, 'SECRET', deps);
@@ -136,7 +139,48 @@ describe('createLiveTranscriber', () => {
     await t.start();
     expect(h.onError).toHaveBeenCalledWith(expect.stringMatching(/マイク/));
   });
-  it('用語の指定には対応しない', () => {
-    expect(setup().t.setPhrases(['x'])).toBe(false);
+  it('句読点を付ける SMART モードで、渡された用語を次の接続から使う', async () => {
+    const { t, deps } = setup();
+    expect(t.setPhrases(['entropy', 'Carnot cycle'])).toBe(true);
+    await t.start();
+    const ws = FakeWS.all[0];
+    ws.open();
+    expect(ws.sent[0].setup.inputAudioTranscription).toEqual({ languageCodes: [], mode: 'SMART', customVocabulary: ['entropy', 'Carnot cycle'] });
+    // 一時トークンに固定する設定も同じにする
+    expect(JSON.parse(deps.fetch.mock.calls[0][1].body).bidiGenerateContentSetup).toEqual(ws.sent[0].setup);
+  });
+  it('goAway を受けたら次の接続を先に用意し、準備ができてから音声の送り先を移す', async () => {
+    const { t, h, push } = setup();
+    await t.start();
+    const old = FakeWS.all[0];
+    old.open();
+    old.msg({ setupComplete: {} });
+    old.msg({ goAway: { timeLeft: '10s' } });
+    await vi.waitFor(() => expect(FakeWS.all.length).toBe(2));
+    const next = FakeWS.all[1];
+    next.open();
+    push('A1');
+    // 新しい接続の準備ができるまでは古い接続に送る
+    expect(old.sent.at(-1).realtimeInput.audio.data).toBe('A1');
+    next.msg({ setupComplete: {} });
+    expect(old.sent.at(-1)).toEqual({ realtimeInput: { audioStreamEnd: true } });
+    push('A2');
+    expect(next.sent.at(-1).realtimeInput.audio.data).toBe('A2');
+    // 古い接続に残っていた確定文も受け取る
+    old.msg({ serverContent: { inputTranscription: { text: 'tail of old' } } });
+    expect(h.onFinal).toHaveBeenCalledWith('tail of old');
+    await vi.waitFor(() => expect(old.readyState).toBe(3));
+    old.onclose?.({ code: 1000, reason: '' });
+    await new Promise((r) => setTimeout(r, 10));
+    expect(FakeWS.all.length).toBe(2);
+  });
+  it('一定時間たったら goAway が無くても接続を交代する', async () => {
+    const { t, deps } = setup();
+    deps.rotateMs = 20;
+    await t.start();
+    FakeWS.all[0].open();
+    FakeWS.all[0].msg({ setupComplete: {} });
+    await vi.waitFor(() => expect(FakeWS.all.length).toBe(2));
+    t.stop();
   });
 });

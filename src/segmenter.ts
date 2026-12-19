@@ -11,6 +11,9 @@ type Options = {
   maxChars?: number;
   /** この時間新しい断片が来なければ、たまった分を区切る */
   idleMs?: number;
+  /** たまった分がこれより短いときは、1 語だけの段落を作らないよう longIdleMs まで待つ */
+  minIdleChars?: number;
+  longIdleMs?: number;
 };
 
 function join(a: string, b: string): string {
@@ -38,6 +41,8 @@ export function createSegmenter(o: Options) {
   const min = o.minChars ?? 60;
   const max = o.maxChars ?? 300;
   const idle = o.idleMs ?? 2500;
+  const minIdle = o.minIdleChars ?? 20;
+  const longIdle = o.longIdleMs ?? 8000;
   let buf = '';
   let timer: ReturnType<typeof setTimeout> | undefined;
 
@@ -51,6 +56,11 @@ export function createSegmenter(o: Options) {
     o.onPending('');
   }
 
+  function onIdle() {
+    if (buf.length >= minIdle) flush();
+    else timer = setTimeout(flush, longIdle - idle);
+  }
+
   return {
     push(fragment: string) {
       buf = join(buf, fragment);
@@ -61,7 +71,7 @@ export function createSegmenter(o: Options) {
       }
       o.onPending(buf);
       clearTimeout(timer);
-      timer = buf ? setTimeout(flush, idle) : undefined;
+      timer = buf ? setTimeout(onIdle, idle) : undefined;
     },
     flush,
   };

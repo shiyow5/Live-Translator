@@ -7,7 +7,7 @@ afterEach(() => vi.useRealTimers());
 function setup(opts = {}) {
   const segments: string[] = [];
   const pending: string[] = [];
-  const s = createSegmenter({ onSegment: (t) => segments.push(t), onPending: (t) => pending.push(t), minChars: 30, maxChars: 80, idleMs: 1000, ...opts });
+  const s = createSegmenter({ onSegment: (t) => segments.push(t), onPending: (t) => pending.push(t), minChars: 30, maxChars: 80, idleMs: 1000, longIdleMs: 4000, minIdleChars: 15, ...opts });
   return { s, segments, pending };
 }
 
@@ -46,12 +46,26 @@ describe('createSegmenter', () => {
   });
   it('しばらく新しい断片が来なければ、たまった分を区切る', () => {
     const { s, segments, pending } = setup();
-    s.push('short words');
+    s.push('some longer words here');
     vi.advanceTimersByTime(999);
     expect(segments).toEqual([]);
     vi.advanceTimersByTime(1);
-    expect(segments).toEqual(['short words']);
+    expect(segments).toEqual(['some longer words here']);
     expect(pending.at(-1)).toBe('');
+  });
+  it('短すぎる断片は、長めに待ってから区切る(1 語だけの段落を作らない)', () => {
+    const { s, segments } = setup();
+    s.push('entropy');
+    vi.advanceTimersByTime(1000);
+    expect(segments).toEqual([]);
+    s.push('is a measure of disorder');
+    vi.advanceTimersByTime(1000);
+    expect(segments).toEqual(['entropy is a measure of disorder']);
+    s.push('so');
+    vi.advanceTimersByTime(3999);
+    expect(segments.length).toBe(1);
+    vi.advanceTimersByTime(1);
+    expect(segments.at(-1)).toBe('so');
   });
   it('flush でたまった分をすぐに区切り、空なら何もしない', () => {
     const { s, segments } = setup();

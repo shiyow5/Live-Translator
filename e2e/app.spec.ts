@@ -206,7 +206,7 @@ test('Live API を選ぶとマイクの音を一時トークンで送り、文�
   expect(seen.tokenKey).toBe('TEST-KEY');
   expect(seen.wsUrl).toContain('access_token=auth_tokens%2Ftok1');
   expect(seen.wsUrl).not.toContain('TEST-KEY');
-  expect(seen.setup.inputAudioTranscription).toEqual({ languageCodes: [] });
+  expect(seen.setup.inputAudioTranscription).toEqual({ languageCodes: [], mode: 'SMART' });
   await page.getByRole('button', { name: '■ 停止' }).click();
 });
 

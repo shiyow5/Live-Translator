@@ -6,14 +6,26 @@ const TOKEN_URL = 'https://generativelanguage.googleapis.com/v1beta/auth_tokens'
 // 一時トークン用の窓口。キー本体は URL に載せない
 const WS_URL = 'wss://generativelanguage.googleapis.com/ws/google.ai.generativelanguage.v1beta.GenerativeService.BidiGenerateContentConstrained';
 const MAX_FAILURES = 3;
+// 1 回の接続で文字起こしできるのは最長 10 分なので、その前に次の接続へ交代する
+const ROTATE_MS = 9 * 60_000;
+// 交代した古い接続から、残りの確定文を受け取る時間
+const DRAIN_MS = 3000;
+const MAX_VOCABULARY = 100;
 
-// 一時トークンに固定する設定と、接続後に送る設定は同じものにする
-const SETUP = {
-  model: `models/${LIVE_MODEL}`,
-  generationConfig: { responseModalities: ['TEXT'] },
-  // 空にすると言語(講師の英語の種類を含む)を自動で判別する
-  inputAudioTranscription: { languageCodes: [] },
-};
+/** 一時トークンに固定する設定と、接続後に送る設定は同じものにする */
+export function buildSetup(vocabulary: string[]) {
+  return {
+    model: `models/${LIVE_MODEL}`,
+    generationConfig: { responseModalities: ['TEXT'] },
+    inputAudioTranscription: {
+      // 空にすると言語(講師の英語の種類を含む)を自動で判別する
+      languageCodes: [],
+      // 句読点と大文字を整える。文の区切りと翻訳の精度に効く
+      mode: 'SMART',
+      ...(vocabulary.length > 0 ? { customVocabulary: vocabulary.slice(0, MAX_VOCABULARY) } : {}),
+    },
+  };
+}
 
 /** Google が返したエラーの理由。念のためキーの文字列は伏せる */
 async function errorReason(res: Response, apiKey: string): Promise<string> {
@@ -26,7 +38,12 @@ async function errorReason(res: Response, apiKey: string): Promise<string> {
 }
 
 /** キーをヘッダで送り、1 回だけ使えるモデル固定の一時トークンを作る */
-export async function createEphemeralToken(apiKey: string, fetchFn: typeof fetch = (...a) => fetch(...a), now = Date.now()): Promise<string> {
+export async function createEphemeralToken(
+  apiKey: string,
+  fetchFn: typeof fetch = (...a) => fetch(...a),
+  now = Date.now(),
+  setup = buildSetup([]),
+): Promise<string> {
   const res = await fetchFn(TOKEN_URL, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json', 'x-goog-api-key': apiKey },
@@ -35,7 +52,7 @@ export async function createEphemeralToken(apiKey: string, fetchFn: typeof fetch
       expireTime: new Date(now + 30 * 60_000).toISOString(),
       newSessionExpireTime: new Date(now + 60_000).toISOString(),
       // REST の項目名。SDK の liveConnectConstraints は REST では通じない
-      bidiGenerateContentSetup: SETUP,
+      bidiGenerateContentSetup: setup,
     }),
   });
   if (res.status === 429) throw new QuotaError('Gemini Live APIの回数制限に達しました');
@@ -49,7 +66,7 @@ export async function createEphemeralToken(apiKey: string, fetchFn: typeof fetch
   return d.name;
 }
 
-export function parseServerMessage(raw: string): { ready?: true; interim?: string; final?: string } {
+export function parseServerMessage(raw: string): { ready?: true; goAway?: true; interim?: string; final?: string } {
   let d: any;
   try {
     d = JSON.parse(raw);
@@ -57,6 +74,7 @@ export function parseServerMessage(raw: string): { ready?: true; interim?: strin
     return {};
   }
   if (d?.setupComplete) return { ready: true };
+  if (d?.goAway) return { goAway: true };
   const sc = d?.serverContent;
   if (typeof sc?.inputTranscription?.text === 'string') return { final: sc.inputTranscription.text.trim() };
   if (typeof sc?.interimInputTranscription?.text === 'string') return { interim: sc.interimInputTranscription.text };
@@ -70,67 +88,134 @@ type Deps = {
   WebSocket: typeof WebSocket;
   startCapture: (onChunk: (base64: string) => void) => Promise<Capture>;
   reconnectDelayMs?: number;
+  rotateMs?: number;
+  drainMs?: number;
 };
 const defaultDeps = (): Deps => ({ fetch: (...a) => fetch(...a), WebSocket, startCapture, reconnectDelayMs: 500 });
 
-/** Gemini Live API で文字起こしする。ブラウザの音声認識と同じ形(start/stop/setPhrases)で使える */
+type Conn = { sock: WebSocket; ready: boolean; retired: boolean };
+
+/**
+ * Gemini Live API で文字起こしする。ブラウザの音声認識と同じ形(start/stop/setPhrases)で使える。
+ * 接続は active(音声の送り先)と next(交代用に準備中)の 2 つまで持ち、切れる前に交代して音声の空白を作らない
+ */
 export function createLiveTranscriber(h: Handlers, apiKey: string, deps: Deps = defaultDeps()) {
   let running = false;
-  let ready = false;
-  let ws: WebSocket | null = null;
+  let active: Conn | null = null;
+  let next: Conn | null = null;
+  let opening = false;
   let capture: Capture | null = null;
   let failures = 0;
+  let vocabulary: string[] = [];
+  let rotateTimer: ReturnType<typeof setTimeout> | undefined;
+  const timers = new Set<ReturnType<typeof setTimeout>>();
+  const later = (fn: () => void, ms: number) => {
+    const id = setTimeout(() => {
+      timers.delete(id);
+      fn();
+    }, ms);
+    timers.add(id);
+  };
+
+  const sendJson = (c: Conn | null, msg: unknown) => {
+    if (c?.sock.readyState === 1) c.sock.send(JSON.stringify(msg));
+  };
+
+  function closeAll() {
+    for (const c of [active, next]) {
+      if (!c) continue;
+      c.retired = true;
+      sendJson(c, { realtimeInput: { audioStreamEnd: true } });
+      c.sock.close();
+    }
+    active = null;
+    next = null;
+  }
 
   function fail(message: string) {
     running = false;
-    ready = false;
+    clearTimeout(rotateTimer);
+    timers.forEach(clearTimeout);
+    timers.clear();
     capture?.stop();
     capture = null;
-    ws?.close();
-    ws = null;
+    closeAll();
     h.onError(message);
   }
 
-  function handle(raw: string) {
+  /** 古い接続を引退させ、準備のできた next を音声の送り先にする */
+  function promote() {
+    const old = active;
+    active = next;
+    next = null;
+    clearTimeout(rotateTimer);
+    rotateTimer = setTimeout(() => void open(), deps.rotateMs ?? ROTATE_MS);
+    if (!old) return;
+    old.retired = true;
+    sendJson(old, { realtimeInput: { audioStreamEnd: true } });
+    later(() => old.sock.close(), deps.drainMs ?? DRAIN_MS);
+  }
+
+  function handle(conn: Conn, raw: string) {
     const m = parseServerMessage(raw);
-    if (m.ready) ready = true;
-    if (m.interim !== undefined) h.onInterim(m.interim);
+    if (m.ready) {
+      conn.ready = true;
+      failures = 0;
+      if (conn === next) promote();
+    }
+    if (m.goAway && conn === active) void open();
+    if (m.interim !== undefined && !conn.retired) h.onInterim(m.interim);
     if (m.final) {
       h.onFinal(m.final);
-      h.onInterim('');
+      if (!conn.retired) h.onInterim('');
     }
   }
 
-  async function connect() {
+  /** 準備のできなかった接続が続いたら止める。そうでなければ少し待ってつなぎ直す */
+  function retry(wasReady: boolean, reason: string) {
+    failures = wasReady ? 0 : failures + 1;
+    if (failures >= MAX_FAILURES) {
+      fail(`Gemini Live APIに接続できません${reason ? `(${reason})` : ''}`);
+      return;
+    }
+    later(() => running && void open(), deps.reconnectDelayMs ?? 500);
+  }
+
+  function onClose(conn: Conn, e: CloseEvent) {
+    if (conn === active) {
+      active = null;
+      if (running && !next && !opening) retry(conn.ready, e.reason);
+    } else if (conn === next) {
+      next = null;
+      // 交代用の接続が失敗しても、使用中の接続があればそのまま続ける
+      if (running && !active) retry(conn.ready, e.reason);
+      else if (running) later(() => running && void open(), (deps.reconnectDelayMs ?? 500) * 10);
+    }
+  }
+
+  /** 次の接続を開く。準備ができたら promote で音声の送り先になる */
+  async function open() {
+    if (!running || next || opening) return;
+    opening = true;
+    const setup = buildSetup(vocabulary);
     let token: string;
     try {
-      token = await createEphemeralToken(apiKey, deps.fetch);
+      token = await createEphemeralToken(apiKey, deps.fetch, Date.now(), setup);
     } catch (e) {
+      opening = false;
       fail(e instanceof Error ? e.message : String(e));
       return;
     }
+    opening = false;
     if (!running) return;
-    const sock = new deps.WebSocket(`${WS_URL}?access_token=${encodeURIComponent(token)}`);
-    ws = sock;
-    sock.onopen = () => sock.send(JSON.stringify({ setup: SETUP }));
-    sock.onmessage = (e: MessageEvent) => {
-      if (typeof e.data === 'string') handle(e.data);
-      else void (e.data as Blob).text().then(handle);
+    const conn: Conn = { sock: new deps.WebSocket(`${WS_URL}?access_token=${encodeURIComponent(token)}`), ready: false, retired: false };
+    next = conn;
+    conn.sock.onopen = () => conn.sock.send(JSON.stringify({ setup }));
+    conn.sock.onmessage = (e: MessageEvent) => {
+      if (typeof e.data === 'string') handle(conn, e.data);
+      else void (e.data as Blob).text().then((raw) => handle(conn, raw));
     };
-    sock.onclose = (e: CloseEvent) => {
-      if (ws !== sock) return;
-      const wasReady = ready;
-      ready = false;
-      ws = null;
-      if (!running) return;
-      // 準備完了の前に切れるのが続くときは、キーや上限の問題なのでやめる
-      failures = wasReady ? 0 : failures + 1;
-      if (failures >= MAX_FAILURES) {
-        fail(`Gemini Live APIに接続できません${e.reason ? `(${e.reason})` : ''}`);
-        return;
-      }
-      setTimeout(() => running && void connect(), deps.reconnectDelayMs ?? 500);
-    };
+    conn.sock.onclose = (e: CloseEvent) => onClose(conn, e);
   }
 
   return {
@@ -140,9 +225,7 @@ export function createLiveTranscriber(h: Handlers, apiKey: string, deps: Deps = 
       failures = 0;
       try {
         capture = await deps.startCapture((data) => {
-          if (ready && ws?.readyState === 1) {
-            ws.send(JSON.stringify({ realtimeInput: { audio: { data, mimeType: 'audio/pcm;rate=16000' } } }));
-          }
+          if (active?.ready) sendJson(active, { realtimeInput: { audio: { data, mimeType: 'audio/pcm;rate=16000' } } });
         });
       } catch (e) {
         running = false;
@@ -150,18 +233,21 @@ export function createLiveTranscriber(h: Handlers, apiKey: string, deps: Deps = 
         h.onError(denied ? 'マイクの使用が許可されていません。ブラウザの設定でマイクを許可してください' : 'マイクを使えません');
         return;
       }
-      await connect();
+      await open();
     },
     stop() {
       running = false;
-      if (ws?.readyState === 1) ws.send(JSON.stringify({ realtimeInput: { audioStreamEnd: true } }));
-      ws?.close();
-      ws = null;
-      ready = false;
+      clearTimeout(rotateTimer);
+      timers.forEach(clearTimeout);
+      timers.clear();
+      closeAll();
       capture?.stop();
       capture = null;
     },
-    /** Live API は用語の指定に対応しない */
-    setPhrases: (_terms: string[]) => false,
+    /** 聞き取りやすくする語。次の接続(交代時を含む)から使う */
+    setPhrases(terms: string[]): boolean {
+      vocabulary = terms.slice(0, MAX_VOCABULARY);
+      return true;
+    },
   };
 }
