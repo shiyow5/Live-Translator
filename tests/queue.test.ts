@@ -49,14 +49,25 @@ describe('createTranslateQueue', () => {
     await vi.waitFor(() => expect(results.length).toBe(1));
     expect(results[0].ids).toEqual([2]);
   });
+  it('途中の訳を ids 付きで onPartial に渡し、用語集を getTerms から渡す', async () => {
+    const terms = [{ en: 'entropy', ja: 'エントロピー' }];
+    const engine = { name: 't', kind: 'gemini' as const, translate: vi.fn(async (t: string, _c: unknown, onPartial?: (ja: string) => void) => { onPartial?.('途中'); return { ja: t }; }) };
+    const partials: any[] = [];
+    const results: any[] = [];
+    const q = createTranslateQueue({ getEngine: () => engine, onResult: (r) => results.push(r), onPartial: (p) => partials.push(p), getTerms: () => terms, onError: vi.fn(), minIntervalMs: 0 });
+    q.push({ id: 7, text: 'x' });
+    await vi.waitFor(() => expect(results.length).toBe(1));
+    expect(partials).toEqual([{ ids: [7], ja: '途中' }]);
+    expect(engine.translate.mock.calls[0][1]).toEqual({ history: [], terms });
+  });
   it('直近の文を文脈として渡す', async () => {
-    const engine = { name: 't', kind: 'gemini' as const, translate: vi.fn(async (t: string, _ctx: string[]) => ({ ja: t })) };
+    const engine = { name: 't', kind: 'gemini' as const, translate: vi.fn(async (t: string, _ctx: unknown) => ({ ja: t })) };
     const results: any[] = [];
     const q = createTranslateQueue({ getEngine: () => engine, onResult: (r) => results.push(r), onError: vi.fn(), minIntervalMs: 0 });
     q.push({ id: 1, text: 'first' });
     await vi.waitFor(() => expect(results.length).toBe(1));
     q.push({ id: 2, text: 'second' });
     await vi.waitFor(() => expect(results.length).toBe(2));
-    expect(engine.translate.mock.calls[1][1]).toEqual(['first']);
+    expect(engine.translate.mock.calls[1][1]).toEqual({ history: ['first'], terms: [] });
   });
 });

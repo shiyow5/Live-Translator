@@ -1,4 +1,4 @@
-import { QuotaError, type TranslateResult, type TranslatorEngine } from './translate/types';
+import { QuotaError, type Keyword, type TranslateResult, type TranslatorEngine } from './translate/types';
 
 export type Item = { id: number; text: string };
 export type QueueResult = { ids: number[]; source: string; result: TranslateResult; engine: string };
@@ -6,6 +6,9 @@ export type QueueResult = { ids: number[]; source: string; result: TranslateResu
 type Options = {
   getEngine: () => TranslatorEngine | null;
   onResult: (r: QueueResult) => void;
+  onPartial?: (p: { ids: number[]; ja: string }) => void;
+  /** これまでに選んだ重要語(訳語をそろえるためにエンジンへ渡す) */
+  getTerms?: () => Keyword[];
   onError: (e: unknown) => void;
   /** API の回数制限に収めるための送信間隔 */
   minIntervalMs?: number;
@@ -33,11 +36,16 @@ export function createTranslateQueue(o: Options) {
         const batch = pending;
         pending = [];
         const source = batch.map((i) => i.text).join(' ');
+        const ids = batch.map((i) => i.id);
         lastAt = Date.now();
         try {
-          const result = await engine.translate(source, history.slice(-3));
+          const result = await engine.translate(
+            source,
+            { history: history.slice(-3), terms: o.getTerms?.() ?? [] },
+            (ja) => o.onPartial?.({ ids, ja }),
+          );
           history = [...history, source].slice(-10);
-          o.onResult({ ids: batch.map((i) => i.id), source, result, engine: engine.name });
+          o.onResult({ ids, source, result, engine: engine.name });
         } catch (e) {
           o.onError(e);
           if (e instanceof QuotaError && e.retryable) {

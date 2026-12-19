@@ -65,8 +65,9 @@ test('Gemini モードではキーをヘッダで送り、訳と両側のキー�
   await page.route('https://generativelanguage.googleapis.com/**', (r) => {
     headerKey = r.request().headers()['x-goog-api-key'];
     url = r.request().url();
-    const body = { ja: 'エントロピーは常に増える', keywords: [{ en: 'entropy', ja: 'エントロピー' }] };
-    return r.fulfill({ json: { candidates: [{ content: { parts: [{ text: JSON.stringify(body) }] } }] } });
+    const chunks = ['エントロピーは', '常に増える\n===KEYWORDS===\nentropy | エントロピー\n'];
+    const body = chunks.map((text) => `data: ${JSON.stringify({ candidates: [{ content: { parts: [{ text }] } }] })}\n\n`).join('');
+    return r.fulfill({ status: 200, contentType: 'text/event-stream', body });
   });
   await page.goto('/');
   await page.getByRole('button', { name: /設定/ }).click();
@@ -78,6 +79,10 @@ test('Gemini モードではキーをヘッダで送り、訳と両側のキー�
   await say(page, 'entropy always increases');
   await expect(page.locator('#ja mark')).toHaveText('エントロピー');
   await expect(page.locator('#en mark')).toHaveText('entropy');
+  await expect(page.locator('#ja p').first()).toHaveText('エントロピーは常に増える');
+  // 一度選ばれた重要語は、次の文でも用語集から自動で強調される
+  await say(page, 'we can measure entropy');
+  await expect(page.locator('#en p').nth(1).locator('mark')).toHaveText('entropy');
   expect(headerKey).toBe('TEST-KEY');
   expect(url).not.toContain('TEST-KEY');
   // 既定ではキーを端末に残さない

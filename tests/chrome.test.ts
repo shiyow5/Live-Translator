@@ -18,7 +18,7 @@ describe('chrome translator', () => {
     (globalThis as any).Translator = { create: async (o: any) => { opts = o; return { translate: async (t: string) => '訳:' + t }; } };
     const e = await createChromeEngine();
     expect(opts).toMatchObject({ sourceLanguage: 'en', targetLanguage: 'ja' });
-    expect((await e.translate('hi', [])).ja).toBe('訳:hi');
+    expect((await e.translate('hi', { history: [], terms: [] })).ja).toBe('訳:hi');
     expect(e.name).toContain('Chrome');
   });
 });

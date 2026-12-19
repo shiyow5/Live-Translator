@@ -6,7 +6,7 @@ import { createAutoScroller } from './scroll';
 import { isValidEmail, isValidModel, loadSettings, saveSettings, type Settings } from './settings';
 import { createRecognizer, getRecognitionCtor } from './speech';
 import { pickEngine } from './translate/pick';
-import { QuotaError, type TranslatorEngine } from './translate/types';
+import { QuotaError, type Keyword, type TranslatorEngine } from './translate/types';
 
 const byId = <T extends HTMLElement>(id: string) => document.getElementById(id) as T;
 const enPane = byId<HTMLDivElement>('en');
@@ -25,6 +25,15 @@ let running = false;
 let counts: ReadonlyMap<string, number> = new Map();
 let nextId = 1;
 const enParagraphs = new Map<number, { el: HTMLParagraphElement; text: string }>();
+/** 訳の途中経過を表示している段落(先頭の文の番号で引く) */
+const jaParagraphs = new Map<number, HTMLParagraphElement>();
+/** Gemini が選んだ重要語(英語の小文字 → 語)。新しい文にも同じ強調をかけ、訳語をそろえるためにエンジンへ渡す */
+let glossary: ReadonlyMap<string, Keyword> = new Map();
+const GLOSSARY_MAX = 60;
+
+const glossaryTerms = () => [...glossary.values()];
+const enGloss = () => new Map(glossaryTerms().map((k) => [k.en.toLowerCase(), k.ja]));
+const jaGloss = () => new Map(glossaryTerms().map((k) => [k.ja.toLowerCase(), k.en]));
 
 const interim = document.createElement('p');
 interim.className = 'interim';
@@ -58,7 +67,8 @@ function onFinal(text: string) {
   counts = countWords(text, counts);
   const el = document.createElement('p');
   el.dataset.label = String(id);
-  renderHighlighted(el, text, extractKeywords(text, counts), new Map());
+  if (engine?.kind === 'gemini') renderHighlighted(el, text, glossaryTerms().map((k) => k.en), enGloss());
+  else renderHighlighted(el, text, extractKeywords(text, counts), new Map());
   enPane.insertBefore(el, interim);
   enParagraphs.set(id, { el, text });
   interim.textContent = '';
@@ -71,19 +81,38 @@ function onInterim(text: string) {
   enScroll.update();
 }
 
-function onResult({ ids, result }: QueueResult) {
-  const kws = result.keywords ?? [];
+function jaParagraph(ids: number[]): HTMLParagraphElement {
+  const existing = jaParagraphs.get(ids[0]);
+  if (existing) return existing;
   const el = document.createElement('p');
   el.dataset.label = label(ids);
-  renderHighlighted(el, result.ja, kws.map((k) => k.ja), new Map(kws.map((k) => [k.ja.toLowerCase(), k.en])));
   jaPane.append(el);
+  jaParagraphs.set(ids[0], el);
+  return el;
+}
+
+function onPartial({ ids, ja }: { ids: number[]; ja: string }) {
+  jaParagraph(ids).textContent = ja;
+  jaScroll.update();
+}
+
+function onResult({ ids, result }: QueueResult) {
+  const kws = result.keywords ?? [];
   if (kws.length > 0) {
-    // Gemini が選んだ語で英語側の強調を置き換え、訳語を添える
-    const gloss = new Map(kws.map((k) => [k.en.toLowerCase(), k.ja]));
+    const merged = [...glossary, ...kws.map((k): [string, Keyword] => [k.en.toLowerCase(), k])];
+    glossary = new Map(merged.slice(-GLOSSARY_MAX));
+  }
+  const el = jaParagraph(ids);
+  jaParagraphs.delete(ids[0]);
+  if (engine?.kind === 'gemini') {
+    renderHighlighted(el, result.ja, glossaryTerms().map((k) => k.ja), jaGloss());
+    // 英語側も、これまでの重要語すべてで強調し直して訳語を添える
     for (const id of ids) {
       const p = enParagraphs.get(id);
-      if (p) renderHighlighted(p.el, p.text, kws.map((k) => k.en), gloss);
+      if (p) renderHighlighted(p.el, p.text, glossaryTerms().map((k) => k.en), enGloss());
     }
+  } else {
+    el.textContent = result.ja;
   }
   if (message.dataset.kind === 'error' || message.textContent?.startsWith('Gemini')) showMessage('');
   jaScroll.update();
@@ -103,6 +132,8 @@ async function prepareEngine() {
   queue = createTranslateQueue({
     getEngine: () => engine,
     onResult,
+    onPartial,
+    getTerms: () => glossaryTerms().slice(-30),
     onError,
     minIntervalMs: engine.kind === 'gemini' ? 4000 : 0,
   });
