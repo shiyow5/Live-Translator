@@ -65,6 +65,17 @@ describe('createRecognizer', () => {
     expect(f.start).toHaveBeenCalledTimes(2);
     expect(r.setPhrases(['x'])).toBe(false);
   });
+  it('確定されないまま認識が止まったら、残っていた途中経過を確定文として渡す', () => {
+    const onFinal = vi.fn();
+    const r = createRecognizer({ onFinal, onInterim: vi.fn(), onError: vi.fn() }, FakeRec as any);
+    r.start();
+    const f = FakeRec.last;
+    f.onresult({ resultIndex: 0, results: [result('a long unfinished thought', false)] });
+    f.onend();
+    expect(onFinal).toHaveBeenCalledWith('a long unfinished thought');
+    f.onend();
+    expect(onFinal).toHaveBeenCalledTimes(1);
+  });
   it('音声認識が無いブラウザでは例外', () => {
     expect(() => createRecognizer({ onFinal: vi.fn(), onInterim: vi.fn(), onError: vi.fn() }, undefined)).toThrow(/対応していません/);
   });

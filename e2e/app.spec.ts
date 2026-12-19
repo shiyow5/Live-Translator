@@ -49,6 +49,17 @@ test('Chrome 内蔵翻訳で文字起こし・翻訳・強調・使用中の翻�
   expect(csp).toEqual([]);
 });
 
+test('確定が来ないまま途中経過が長く続いても、安定した部分から段落にして訳す', async ({ page }) => {
+  await stubBrowserApis(page);
+  await page.goto('/');
+  await page.getByRole('button', { name: '● 開始' }).click();
+  await say(page, 'so today we are going to look at how heat engines work and why no engine can ever convert all of the heat it takes in into useful work which is a very deep result', false);
+  await expect(page.locator('#en p:not(.interim)')).toHaveCount(1);
+  await expect(page.locator('#ja p')).toHaveCount(1);
+  // 書き換わりやすい末尾の語は、まだ途中経過として薄く出す
+  await expect(page.locator('#en .interim')).toHaveText('which is a very deep result');
+});
+
 test('Chrome 内蔵翻訳が無ければ MyMemory を使い、その名前を表示する', async ({ page }) => {
   await stubBrowserApis(page, { chrome: false });
   await page.route('https://api.mymemory.translated.net/**', (r) =>

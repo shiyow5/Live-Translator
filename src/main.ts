@@ -11,6 +11,7 @@ import { createAutoScroller } from './scroll';
 import { pickAsr, type AsrKind } from './asr';
 import { createLiveTranscriber } from './live';
 import { createSegmenter } from './segmenter';
+import { createStabilizer } from './stabilizer';
 import { isValidEmail, isValidModel, loadSettings, saveSettings, type Settings } from './settings';
 import { createRecognizer, getRecognitionCtor } from './speech';
 import { pickEngine } from './translate/pick';
@@ -36,6 +37,8 @@ let recognizer: Recognizer | null = null;
 let asrKind: AsrKind | null = null;
 /** Live API の確定文をまとまりにする(ブラウザの音声認識では使わない) */
 let segmenter: ReturnType<typeof createSegmenter> | null = null;
+/** 聞き取りの途中経過の安定した部分を確定させる(確定が来ないまま失われるのを防ぐ) */
+let stabilizer: ReturnType<typeof createStabilizer> | null = null;
 let pendingText = '';
 let liveInterim = '';
 let running = false;
@@ -297,21 +300,20 @@ async function start() {
         },
       });
       segmenter = seg;
-      recognizer = createLiveTranscriber(
-        {
-          onFinal: (t) => seg.push(t),
-          onInterim: (t) => {
-            liveInterim = t;
-            renderLiveInterim();
-          },
-          onError: handlers.onError,
+      stabilizer = createStabilizer({
+        onCommit: (t) => seg.push(t),
+        onInterim: (t) => {
+          liveInterim = t;
+          renderLiveInterim();
         },
-        settings.apiKey,
-      );
+      });
     } else {
       segmenter = null;
-      recognizer = createRecognizer(handlers);
+      stabilizer = createStabilizer({ onCommit: onFinal, onInterim });
     }
+    const stab = stabilizer;
+    const asrHandlers = { onFinal: (t: string) => stab.final(t), onInterim: (t: string) => stab.interim(t), onError: handlers.onError };
+    recognizer = kind === 'live' ? createLiveTranscriber(asrHandlers, settings.apiKey) : createRecognizer(asrHandlers);
     asrKind = kind;
     lastPhrases = '';
   }
@@ -332,7 +334,8 @@ async function start() {
 }
 
 function stop() {
-  // 区切り待ちの文も段落にして訳と履歴に残す
+  // 確定していない途中経過と区切り待ちの文も段落にして、訳と履歴に残す
+  stabilizer?.salvage();
   segmenter?.flush();
   pendingText = '';
   liveInterim = '';
@@ -406,6 +409,7 @@ byId('settings-save').addEventListener('click', async () => {
 
 // 新規と履歴
 byId('new-btn').addEventListener('click', () => {
+  stabilizer?.salvage();
   segmenter?.flush();
   persist();
   const saved = session.en.length > 0;

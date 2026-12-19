@@ -43,6 +43,8 @@ export function createRecognizer(
   rec.continuous = true;
   rec.interimResults = true;
   let running = false;
+  /** 確定されていない途中経過。認識が止まったら確定文として救い出す */
+  let lastInterim = '';
   let phrasesOk = !!Phrase && 'phrases' in rec;
 
   rec.onresult = (e) => {
@@ -56,7 +58,8 @@ export function createRecognizer(
         interim += t;
       }
     }
-    h.onInterim(interim.trim());
+    lastInterim = interim.trim();
+    h.onInterim(lastInterim);
   };
   rec.onerror = (e) => {
     // サーバー側の認識が用語の指定に対応していないときは、指定だけやめて認識は続ける(onend で再開する)
@@ -73,6 +76,12 @@ export function createRecognizer(
   };
   // ブラウザは無音が続くと認識を止めるので、講義の間は再開し続ける
   rec.onend = () => {
+    // 長い発話は確定されないまま打ち切られることがあるので、残っていた途中経過を確定文として渡す
+    if (lastInterim) {
+      const t = lastInterim;
+      lastInterim = '';
+      h.onFinal(t);
+    }
     if (!running) return;
     try {
       rec.start();
