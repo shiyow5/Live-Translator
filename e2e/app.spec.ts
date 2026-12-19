@@ -183,7 +183,11 @@ async function fakeGemini(page: Page) {
         ws.send(JSON.stringify({ setupComplete: {} }));
       } else if (d.realtimeInput?.audio) {
         seen.audioChunks += 1;
-        if (seen.audioChunks === 3) ws.send(JSON.stringify({ serverContent: { inputTranscription: { text: 'entropy always increases' } } }));
+        // 話の間ごとに届く断片を 2 つ送る。1 つの段落にまとまるはず
+        if (seen.audioChunks === 3) {
+          ws.send(JSON.stringify({ serverContent: { inputTranscription: { text: 'the entropy of an isolated system' } } }));
+          ws.send(JSON.stringify({ serverContent: { inputTranscription: { text: 'always increases over time, which is the second law.' } } }));
+        }
       }
     });
   });
@@ -197,7 +201,7 @@ test('Live API を選ぶとマイクの音を一時トークンで送り、文�
   await useGemini(page, 'live');
   await expect(page.locator('#asr-badge')).toHaveText('聞き取り: Gemini');
   await page.getByRole('button', { name: '● 開始' }).click();
-  await expect(page.locator('#en p:not(.interim)')).toHaveText(['entropy always increases']);
+  await expect(page.locator('#en p:not(.interim)')).toHaveText(['the entropy of an isolated system always increases over time, which is the second law.']);
   await expect(page.locator('#ja p')).toHaveText(['訳:エントロピー']);
   expect(seen.tokenKey).toBe('TEST-KEY');
   expect(seen.wsUrl).toContain('access_token=auth_tokens%2Ftok1');
@@ -216,7 +220,7 @@ test('音声認識の無いブラウザでは、キーがあれば自動で Live
   await expect(page.getByRole('button', { name: '● 開始' })).toBeEnabled();
   await expect(page.locator('#asr-badge')).toHaveText('聞き取り: Gemini');
   await page.getByRole('button', { name: '● 開始' }).click();
-  await expect(page.locator('#en p:not(.interim)')).toHaveText(['entropy always increases']);
+  await expect(page.locator('#en p:not(.interim)')).toHaveText(['the entropy of an isolated system always increases over time, which is the second law.']);
 });
 
 test('スマホは上下、PC は左右に並ぶ', async ({ page, isMobile }) => {

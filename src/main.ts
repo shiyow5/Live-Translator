@@ -10,6 +10,7 @@ import { createTranslateQueue, type QueueResult } from './queue';
 import { createAutoScroller } from './scroll';
 import { pickAsr, type AsrKind } from './asr';
 import { createLiveTranscriber } from './live';
+import { createSegmenter } from './segmenter';
 import { isValidEmail, isValidModel, loadSettings, saveSettings, type Settings } from './settings';
 import { createRecognizer, getRecognitionCtor } from './speech';
 import { pickEngine } from './translate/pick';
@@ -33,6 +34,10 @@ let queue: ReturnType<typeof createTranslateQueue> | null = null;
 type Recognizer = { start(): void | Promise<void>; stop(): void; setPhrases(terms: string[]): boolean };
 let recognizer: Recognizer | null = null;
 let asrKind: AsrKind | null = null;
+/** Live API の確定文をまとまりにする(ブラウザの音声認識では使わない) */
+let segmenter: ReturnType<typeof createSegmenter> | null = null;
+let pendingText = '';
+let liveInterim = '';
 let running = false;
 /** 画面に出している講義。文や訳が届くたびに履歴へ保存する */
 let session: Session = newSession();
@@ -171,6 +176,11 @@ function onInterim(text: string) {
   enScroll.update();
 }
 
+/** Live API のとき、区切り待ちの文と認識中の文をつないで薄く出す */
+function renderLiveInterim() {
+  onInterim([pendingText, liveInterim].filter(Boolean).join(' '));
+}
+
 function onPartial({ ids, ja }: { ids: number[]; ja: string }) {
   jaParagraph(ids).textContent = ja;
   jaScroll.update();
@@ -278,7 +288,30 @@ async function start() {
   };
   if (!recognizer || kind !== asrKind) {
     recognizer?.stop();
-    recognizer = kind === 'live' ? createLiveTranscriber(handlers, settings.apiKey) : createRecognizer(handlers);
+    if (kind === 'live') {
+      const seg = createSegmenter({
+        onSegment: onFinal,
+        onPending: (t) => {
+          pendingText = t;
+          renderLiveInterim();
+        },
+      });
+      segmenter = seg;
+      recognizer = createLiveTranscriber(
+        {
+          onFinal: (t) => seg.push(t),
+          onInterim: (t) => {
+            liveInterim = t;
+            renderLiveInterim();
+          },
+          onError: handlers.onError,
+        },
+        settings.apiKey,
+      );
+    } else {
+      segmenter = null;
+      recognizer = createRecognizer(handlers);
+    }
     asrKind = kind;
     lastPhrases = '';
   }
@@ -299,6 +332,10 @@ async function start() {
 }
 
 function stop() {
+  // 区切り待ちの文も段落にして訳と履歴に残す
+  segmenter?.flush();
+  pendingText = '';
+  liveInterim = '';
   recognizer?.stop();
   interim.textContent = '';
   setRunning(false);
@@ -369,6 +406,7 @@ byId('settings-save').addEventListener('click', async () => {
 
 // 新規と履歴
 byId('new-btn').addEventListener('click', () => {
+  segmenter?.flush();
   persist();
   const saved = session.en.length > 0;
   showSession(newSession());
