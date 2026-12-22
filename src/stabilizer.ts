@@ -10,11 +10,38 @@ type Options = {
   keepWords?: number;
 };
 
-const words = (t: string) => t.trim().split(/\s+/).filter(Boolean);
+export const words = (t: string) => t.trim().split(/\s+/).filter(Boolean);
 const norm = (w: string) => w.toLowerCase().replace(/[^a-z0-9']/g, '');
 const isSentenceEnd = (w: string) => /[.?!]["')\]]?$/.test(w);
 /** 突き合わせに使う確定済みの末尾の語数 */
 const ALIGN_WORDS = 10;
+
+/**
+ * prev の末尾の語が all のどこまでに当たるかを、語の挿入・削除・置き換えを許して探し、その直後の位置を返す。
+ * 聞き取り側が前の部分を言い直しても、境目の語を重ねたり欠かしたりしないため。見つからなければ -1
+ */
+export function alignEnd(prev: string[], all: string[]): number {
+  if (prev.length === 0) return 0;
+  const tail = prev.slice(-ALIGN_WORDS).map(norm);
+  const a = all.map(norm);
+  const m = tail.length;
+  // 末尾の語を all の任意の位置から当てはめる編集距離(先頭のずれは無料)
+  let dist = Array.from({ length: a.length + 1 }, () => 0);
+  for (let i = 1; i <= m; i++) {
+    const cur = [i];
+    for (let j = 1; j <= a.length; j++) {
+      cur[j] = Math.min(dist[j - 1] + (tail[i - 1] === a[j - 1] ? 0 : 1), dist[j] + 1, cur[j - 1] + 1);
+    }
+    dist = cur;
+  }
+  let best = -1;
+  for (let j = 1; j <= a.length; j++) {
+    const better = best < 0 || dist[j] < dist[best] ||
+      (dist[j] === dist[best] && Math.abs(j - prev.length) < Math.abs(best - prev.length));
+    if (better) best = j;
+  }
+  return best >= 0 && dist[best] <= Math.floor(m / 3) ? best : -1;
+}
 
 export function createStabilizer(o: Options) {
   const min = o.minWords ?? 20;
@@ -25,32 +52,7 @@ export function createStabilizer(o: Options) {
   /** 確定が来ないまま打ち切られた発話を救い出した直後か */
   let salvaged = false;
 
-  /**
-   * 確定済みの末尾の語が新しい文のどこまでに当たるかを、語の挿入・削除・置き換えを許して探し、その直後の位置を返す。
-   * 聞き取り側が頭のほうを言い直しても、境目の語を重ねたり欠かしたりしないため。見つからなければ -1
-   */
-  function align(all: string[]): number {
-    if (committed.length === 0) return 0;
-    const tail = committed.slice(-ALIGN_WORDS).map(norm);
-    const a = all.map(norm);
-    const m = tail.length;
-    // 末尾の語を新しい文の任意の位置から当てはめる編集距離(先頭のずれは無料)
-    let prev = Array.from({ length: a.length + 1 }, () => 0);
-    for (let i = 1; i <= m; i++) {
-      const cur = [i];
-      for (let j = 1; j <= a.length; j++) {
-        cur[j] = Math.min(prev[j - 1] + (tail[i - 1] === a[j - 1] ? 0 : 1), prev[j] + 1, cur[j - 1] + 1);
-      }
-      prev = cur;
-    }
-    let best = -1;
-    for (let j = 1; j <= a.length; j++) {
-      const better = best < 0 || prev[j] < prev[best] ||
-        (prev[j] === prev[best] && Math.abs(j - committed.length) < Math.abs(best - committed.length));
-      if (better) best = j;
-    }
-    return best >= 0 && prev[best] <= Math.floor(m / 3) ? best : -1;
-  }
+  const align = (all: string[]) => alignEnd(committed, all);
 
   function startOf(all: string[]): number {
     const i = align(all);

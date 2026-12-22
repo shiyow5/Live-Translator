@@ -102,6 +102,47 @@ describe('createLiveTranscriber', () => {
     expect(h.onInterim).toHaveBeenCalledWith('entro');
     expect(h.onInterim).toHaveBeenLastCalledWith('');
   });
+  it('SMART モードで確定文が会話の頭からの累積で届いても、新しく増えた部分だけを渡す', async () => {
+    const { t, h } = setup();
+    await t.start();
+    const ws = FakeWS.all[0];
+    ws.open();
+    ws.msg({ serverContent: { inputTranscription: { text: 'Today we talk about entropy.' } } });
+    ws.msg({ serverContent: { inputTranscription: { text: 'Today we talk about entropy. It always increases.' } } });
+    // 整形で前の部分が少し書き換わっても、重ねない
+    ws.msg({ serverContent: { inputTranscription: { text: 'Today, we talk about entropy. It always increases. Heat flows from hot to cold.' } } });
+    await vi.waitFor(() => expect(h.onFinal).toHaveBeenCalledTimes(3));
+    expect(h.onFinal.mock.calls.map((c: string[]) => c[0])).toEqual(['Today we talk about entropy.', 'It always increases.', 'Heat flows from hot to cold.']);
+  });
+  it('累積の確定文で前の部分が大きく書き換わっても、頭が同じなら前の部分を繰り返さない', async () => {
+    const { t, h } = setup();
+    await t.start();
+    const ws = FakeWS.all[0];
+    ws.open();
+    ws.msg({ serverContent: { inputTranscription: { text: 'Today we talk about the entropy of an isolated system' } } });
+    ws.msg({ serverContent: { inputTranscription: { text: 'Today we talk about heat engines and why nothing works. Heat flows.' } } });
+    await vi.waitFor(() => expect(h.onFinal).toHaveBeenCalledTimes(2));
+    expect(h.onFinal).toHaveBeenLastCalledWith('Heat flows.');
+  });
+  it('累積でない確定文は、そのまま渡す', async () => {
+    const { t, h } = setup();
+    await t.start();
+    const ws = FakeWS.all[0];
+    ws.open();
+    ws.msg({ serverContent: { inputTranscription: { text: 'entropy increases over time.' } } });
+    ws.msg({ serverContent: { inputTranscription: { text: 'heat flows from hot to cold.' } } });
+    await vi.waitFor(() => expect(h.onFinal).toHaveBeenCalledTimes(2));
+    expect(h.onFinal).toHaveBeenLastCalledWith('heat flows from hot to cold.');
+  });
+  it('途中経過が確定済みの部分から始まっていたら、その続きだけを渡す', async () => {
+    const { t, h } = setup();
+    await t.start();
+    const ws = FakeWS.all[0];
+    ws.open();
+    ws.msg({ serverContent: { inputTranscription: { text: 'Today we talk about entropy.' } } });
+    ws.msg({ serverContent: { interimInputTranscription: { text: 'Today we talk about entropy. It always' } } });
+    await vi.waitFor(() => expect(h.onInterim).toHaveBeenLastCalledWith('It always'));
+  });
   it('切れたら新しいトークンでつなぎ直し、3 回続けて準備前に切れたら止めて理由を出す', async () => {
     const { t, h, deps, capture } = setup();
     await t.start();

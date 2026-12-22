@@ -1,5 +1,6 @@
 import { startCapture } from './audio';
 import { QuotaError } from './translate/types';
+import { alignEnd, words } from './stabilizer';
 
 export const LIVE_MODEL = 'gemini-3.5-transcribe-live';
 const TOKEN_URL = 'https://generativelanguage.googleapis.com/v1beta/auth_tokens';
@@ -93,7 +94,8 @@ type Deps = {
 };
 const defaultDeps = (): Deps => ({ fetch: (...a) => fetch(...a), WebSocket, startCapture, reconnectDelayMs: 500 });
 
-type Conn = { sock: WebSocket; ready: boolean; retired: boolean };
+/** heard: この接続でこれまでに確定した文。SMART モードの確定文は接続の頭からの累積で届く */
+type Conn = { sock: WebSocket; ready: boolean; retired: boolean; heard: string[] };
 
 /**
  * Gemini Live API で文字起こしする。ブラウザの音声認識と同じ形(start/stop/setPhrases)で使える。
@@ -156,6 +158,16 @@ export function createLiveTranscriber(h: Handlers, apiKey: string, deps: Deps = 
     later(() => old.sock.close(), deps.drainMs ?? DRAIN_MS);
   }
 
+  /** 確定済みの部分から始まる文なら、その続きだけを返す。累積でなければそのまま返す */
+  function afterHeard(conn: Conn, all: string[]): string[] {
+    if (conn.heard.length === 0) return all;
+    const i = alignEnd(conn.heard, all);
+    if (i > 0) return all.slice(i);
+    // 境目が見つからなくても頭が同じなら累積とみなし、語数で切る(前の部分を丸ごと繰り返さないため)
+    const head = (ws: string[]) => ws.slice(0, 3).join(' ').toLowerCase();
+    return head(all) === head(conn.heard) ? all.slice(conn.heard.length) : all;
+  }
+
   function handle(conn: Conn, raw: string) {
     const m = parseServerMessage(raw);
     if (m.ready) {
@@ -164,9 +176,12 @@ export function createLiveTranscriber(h: Handlers, apiKey: string, deps: Deps = 
       if (conn === next) promote();
     }
     if (m.goAway && conn === active) void open();
-    if (m.interim !== undefined && !conn.retired) h.onInterim(m.interim);
+    if (m.interim !== undefined && !conn.retired) h.onInterim(afterHeard(conn, words(m.interim)).join(' '));
     if (m.final) {
-      h.onFinal(m.final);
+      const all = words(m.final);
+      const added = afterHeard(conn, all);
+      conn.heard = all;
+      if (added.length > 0) h.onFinal(added.join(' '));
       if (!conn.retired) h.onInterim('');
     }
   }
@@ -208,7 +223,7 @@ export function createLiveTranscriber(h: Handlers, apiKey: string, deps: Deps = 
     }
     opening = false;
     if (!running) return;
-    const conn: Conn = { sock: new deps.WebSocket(`${WS_URL}?access_token=${encodeURIComponent(token)}`), ready: false, retired: false };
+    const conn: Conn = { sock: new deps.WebSocket(`${WS_URL}?access_token=${encodeURIComponent(token)}`), ready: false, retired: false, heard: [] };
     next = conn;
     conn.sock.onopen = () => conn.sock.send(JSON.stringify({ setup }));
     conn.sock.onmessage = (e: MessageEvent) => {
